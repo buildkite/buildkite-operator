@@ -195,6 +195,23 @@ assert_contains "${kata}" "- name: deletion-cost-code"
 assert_contains "${kata}" "- name: dockerd-data"
 assert_contains "${kata}" 'cluster-autoscaler.kubernetes.io/safe-to-evict: "false"'
 
+nitro=$(render --set-string agentToken.value="${TOKEN}" --set-string runnerPools.linux.runtime=nitro \
+	--set ociAccelerator.enabled=true --set-string ociAccelerator.ca.existingSecret.name=oci-ca)
+nitro_runner=$(document "${nitro}" Deployment test-linux)
+assert_contains "${nitro_runner}" "runtimeClassName: isolated-sandbox"
+assert_contains "${nitro_runner}" $'securityContext:\n            privileged: true'
+assert_contains "${nitro_runner}" 'value: "queue=linux,runtime=nitro"'
+assert_contains "${nitro_runner}" 'value: unix:///var/run/docker.sock'
+assert_contains "${nitro_runner}" '- --https-proxy=http://test-buildkite-operator-oci-accelerator.buildkite-runners.svc:5128'
+assert_contains "${nitro_runner}" 'name: test-buildkite-operator-step-image'
+assert_contains "$(document "${nitro}" ConfigMap test-buildkite-operator-step-image)" 'step-image.sh:'
+for unexpected in 'nodeSelector:' 'tolerations:' 'hostUsers:'; do
+	if [[ "${nitro_runner}" == *"${unexpected}"* ]]; then
+		echo "Nitro runner rendered ${unexpected}; use RuntimeClass scheduling and isolation" >&2
+		exit 1
+	fi
+done
+
 sysbox=$(render --set-string agentToken.value="${TOKEN}" --set-string runnerPools.linux.runtime=sysbox)
 assert_contains "${sysbox}" "runtimeClassName: sysbox-runc"
 assert_contains "${sysbox}" "hostUsers: false"
@@ -260,7 +277,7 @@ done
 
 # The merged volume budgets must fit the Docker limit, not its request. Include
 # Docker config's 16Mi but exclude the memory-backed socket's 16Mi.
-for runtime in dind kata sysbox; do
+for runtime in dind kata nitro sysbox; do
 	for ephemeral_agent in false true; do
 		storage_args=(--set-string agentToken.value="${TOKEN}" --set-string runnerPools.linux.queue=linux \
 			--set runnerPools.linux.maxReplicas=4 --set-string runnerPools.linux.runtime="${runtime}" \
@@ -323,7 +340,7 @@ done
 runtime_args=(--set-string agentToken.value="${TOKEN}" --set runnerPools.linux.ephemeralAgent=true \
 	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=4 \
 	--set-string defaults.docker.agentRuntimeImage=example/runtime:noble)
-for runtime in dind kata sysbox; do
+for runtime in dind kata nitro sysbox; do
 	composed=$(document "$(render "${runtime_args[@]}" --set-string runnerPools.linux.runtime="${runtime}")" Deployment test-linux)
 	assert_contains "${composed}" $'- name: AGENT_RUNTIME_IMAGE\n              value: "example/runtime:noble"'
 	assert_contains "${composed}" $'- name: AGENT_IMAGE\n              value: "buildkite/agent:4"'
@@ -798,7 +815,7 @@ if [[ "${supervisor_container}" == *"- name: step-image"* ]]; then
 	exit 1
 fi
 # Defaults reach both direct agents and supervisors for every Docker runtime.
-for runtime in dind kata sysbox; do
+for runtime in dind kata nitro sysbox; do
 	for ephemeral in false true; do
 		with_default=$(render --set-string agentToken.value="${TOKEN}" \
 			--set-string runnerPools.linux.runtime="${runtime}" --set runnerPools.linux.ephemeralAgent="${ephemeral}" \
@@ -1013,7 +1030,7 @@ assert_contains "${peer_notes}" "Accelerator replicas: 3"
 assert_contains "${peer_notes}" "Peers use stable DNS seeds"
 assert_contains "${peer_notes}" "restart the accelerator StatefulSet"
 unused_accel_notes=$(notes --set ociAccelerator.enabled=true --set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1)
-assert_contains "${unused_accel_notes}" "no dind, kata or sysbox runner pool uses it"
+assert_contains "${unused_accel_notes}" "no Docker runner pool uses it"
 standard_notes=$(notes --set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1)
 assert_contains "${standard_notes}" "linux: queue linux, standard, persistent agents, 1-1 runners"
 if [[ "${standard_notes}" == *"RuntimeClass"* || "${standard_notes}" == *"privileged"* ]]; then
@@ -1030,6 +1047,9 @@ if [[ "${dind_notes}" == *"RuntimeClass"* ]]; then
 	echo "NOTES listed RuntimeClass prerequisites for a dind-only release" >&2
 	exit 1
 fi
+nitro_notes=$(notes --set-string runnerPools.nitro.queue=nitro --set runnerPools.nitro.maxReplicas=1 --set-string runnerPools.nitro.runtime=nitro)
+assert_contains "${nitro_notes}" "nitro needs EKS 1.36 or later, RuntimeClass isolated-sandbox, and Nitro Sandbox-capable nodes"
+assert_contains "${nitro_notes}" "nitro runner Pods include a privileged Docker daemon"
 
 # With no runner pools, nothing is rendered and neither a token nor KEDA is
 # needed.
@@ -1067,7 +1087,7 @@ assert_fails "does not match pattern" \
 	--set runnerPools.linux.maxReplicas=1 \
 	--set-string deletionCost.image.digest=latest \
 	--set-string agentToken.value="${TOKEN}"
-assert_fails "value must be one of 'standard', 'dind', 'kata', 'sysbox'" \
+assert_fails "value must be one of 'standard', 'dind', 'kata', 'nitro', 'sysbox'" \
 	--set-string runnerPools.linux.queue=linux \
 	--set runnerPools.linux.maxReplicas=1 \
 	--set-string runnerPools.linux.runtime=gvisor \
