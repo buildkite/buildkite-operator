@@ -169,6 +169,7 @@ Different pools in one release can use different runtimes.
 | `standard` (default) | A Buildkite agent in a regular Kubernetes Pod, with no Docker daemon. | Nothing extra. |
 | `dind` | An agent and privileged Docker native sidecar in a regular Pod on any node. Not isolation. See [Privileged Docker-in-Docker](#privileged-docker-in-docker). | Native sidecars, and a namespace that allows privileged Pods. |
 | `kata` | An agent and privileged Docker native sidecar inside the `kata-qemu-runtime-rs` VM RuntimeClass. | Native sidecars, Kata on the nodes, and a namespace that allows privileged Pods. |
+| `nitro` | An agent and privileged Docker native sidecar inside an Amazon EKS Nitro Sandbox, using the `isolated-sandbox` RuntimeClass. | [EKS 1.36 or later, Nitro Sandbox-capable nodes](docs/appendices.md#setting-up-aws-nitro-sandboxes), and a namespace that allows privileged Pods. |
 | `sysbox` | An agent and unprivileged Docker native sidecar using the `sysbox-runc` RuntimeClass and Kubernetes user namespaces. | Native sidecars, user namespaces, and Sysbox on the nodes. |
 
 Kata and Sysbox are host runtimes that the chart doesn't install. See
@@ -217,8 +218,8 @@ runnerPools:
 - Each Pod runs one long-lived agent next to a privileged Docker daemon, on any
   node.
 - Between jobs: containers, volumes, checkouts and caches carry over.
-- Use it only for trusted jobs on clusters that can't run Kata or Sysbox, and
-  read [Privileged Docker-in-Docker](#privileged-docker-in-docker) first.
+- Use it only for trusted jobs. Read
+  [Privileged Docker-in-Docker](#privileged-docker-in-docker) first.
 
 ### Ephemeral Kata agents
 
@@ -237,22 +238,41 @@ runnerPools:
   cached plugins are removed. Unused images and build cache are pruned when
   Docker data reaches 80% of its storage budget. The configured agent images
   stay cached.
-- Each Pod runs in its own VM, which separates jobs from the node more strongly
-  than the other runtimes.
+- Each Pod runs in its own VM, which separates jobs from the node.
+
+### AWS Nitro Sandbox agents
+
+```yaml
+runnerPools:
+  nitro:
+    queue: my-nitro-queue
+    runtime: nitro
+    maxReplicas: 4
+```
+
+- Each Pod gets one sandbox. The Docker daemon is privileged inside it.
+- `ephemeralAgent: true` replaces the agent after each job, not the sandbox.
+- Use the `isolated-sandbox` RuntimeClass to place Pods on Nitro-capable nodes.
+  See [Setting up AWS Nitro Sandboxes](docs/appendices.md#setting-up-aws-nitro-sandboxes).
+
+If you don't already have a cluster for your runners, an easy way to get started
+is to run the [provisioning script](hack/provision-aws-nitro-cluster.sh). It
+creates an EKS Auto Mode cluster and installs KEDA and a Nitro runner pool. The
+script lists the prerequisites and creates billable AWS resources.
 
 ### Privileged Docker-in-Docker
 
-`runtime: dind` is for clusters that can't run Kata or Sysbox but whose jobs
-need Docker. The Pod runs the same Docker daemon sidecar as `kata` and
-`sysbox`, privileged and without a RuntimeClass, so it schedules on any node.
+`runtime: dind` runs a privileged Docker daemon sidecar without a RuntimeClass,
+so it schedules on any node.
 
 > [!WARNING]
 > `dind` is not isolation. A privileged container can reach host devices, load
 > kernel modules and escape to its node. Run only trusted jobs on `dind` pools,
 > and keep their nodes apart from workloads those jobs must not reach.
 
-The namespace must allow privileged Pods. `kata` runners need this too, because
-their Docker daemon is privileged inside the VM. With Pod Security Admission:
+The namespace must allow privileged Pods. `kata` and `nitro` runners need this
+too, because their Docker daemon is privileged inside the VM. With Pod Security
+Admission:
 
 ```bash
 # Allow privileged Pods in the release namespace
@@ -280,8 +300,8 @@ The Docker and Docker Compose plugins' `mount-buildkite-agent` option works. See
 
 - Runner Pods always persist across jobs, and only autoscaling adds or removes
   them.
-- With `dind`, `kata` and `sysbox`, Docker data and the workspace live in the
-  Pod and are discarded when it's removed.
+- With Docker runtimes, Docker data and the workspace live in the Pod and are
+  discarded when it's removed.
 
 By default (`ephemeralAgent: false`), one agent registers when its Pod starts
 and runs job after job, so whatever a job leaves behind is there for the next.
@@ -311,7 +331,7 @@ also persist.</td>
 </tr>
 </table>
 
-#### `dind`, `kata` and `sysbox`
+#### `dind`, `kata`, `nitro` and `sysbox`
 
 <table>
 <tr>
@@ -340,10 +360,9 @@ cached plugin code or the Docker client configuration.
 
 ### Step images
 
-On `dind`, `kata` and `sysbox` runners, a command step's `image:` runs the
-whole job in that image, including plugin and repository checkout. `standard`
-runners have no Docker daemon, so they ignore `image:` and run the step in the
-agent container.
+On Docker runners, a command step's `image:` runs the whole job in that image,
+including plugin and repository checkout. `standard` runners have no Docker
+daemon, so they ignore `image:` and run the step in the agent container.
 
 Set a default whole-job image for steps without a nonempty `image:`:
 
@@ -393,8 +412,8 @@ image with the Docker CLI.
 
 ### Agent runtime image
 
-Ephemeral `dind`, `kata` and `sysbox` agents can run in a separate runtime
-image, including their environment, plugin and checkout hooks:
+Ephemeral agents on Docker runners can run in a separate runtime image,
+including their environment, plugin and checkout hooks:
 
 ```yaml
 defaults:
@@ -530,12 +549,12 @@ How the credentials are used:
 
 - The kubelet pulls every Pod the release runs with them as
   `imagePullSecrets`: runners, the accelerator and the CA hook Jobs.
-- `dind`, `kata` and `sysbox` runners also copy them into the Docker client
-  configuration, and the `docker` CLI sends them with each pull, run and build.
+- Docker runners also copy them into the Docker client configuration, and the
+  `docker` CLI sends them with each pull, run and build.
 - `standard` runners have no Docker daemon, so they only get
   `imagePullSecrets`.
 
-On `dind`, `kata` and `sysbox` runners, the Docker client configuration:
+On Docker runners, the Docker client configuration:
 
 - Lasts as long as the Pod, so a job's own `docker login` and buildx state
   carry over to later jobs on that Pod, persistent or ephemeral.
@@ -556,7 +575,7 @@ When credentials change:
 
 ## Image pull caching
 
-The `dind`, `kata` and `sysbox` Docker daemons can pull images through
+The Docker daemons can pull images through
 [OCI Accelerator](https://github.com/buildkite/oci-accelerator), an HTTPS proxy
 that caches registry content on its node's disk:
 
@@ -574,7 +593,7 @@ ociAccelerator:
   registries: [registry-1.docker.io, ghcr.io, public.ecr.aws]
 ```
 
-Every `dind`, `kata` and `sysbox` pool then uses it. Set
+Every Docker runner pool then uses it. Set
 `docker.ociAccelerator: false` on a pool to pull directly.
 
 Each daemon sends all of its HTTPS traffic through the accelerator:
@@ -652,8 +671,8 @@ A summary of the chart's security boundaries:
 
 - `dind` runs a privileged Docker daemon, so its jobs can escape to their node.
   See [Privileged Docker-in-Docker](#privileged-docker-in-docker).
-- `kata` runs each Pod in its own VM, and `sysbox` runs an unprivileged Docker
-  daemon, so both separate jobs from the node more strongly than `dind`.
+- `kata` and `nitro` run each Pod in its own VM. `sysbox` runs an unprivileged
+  Docker daemon in a user namespace. All three separate jobs from the node.
 - Ephemeral agents keep jobs' state apart, but they aren't a security boundary.
   See [Isolation between jobs](#isolation-between-jobs).
 - Any job can read its Pod's registry credentials, so use narrowly scoped
@@ -674,7 +693,7 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `queue` | (required) Buildkite queue key the agents serve and scale on. |
 | `maxReplicas` | (required) Upper bound on runners. |
 | `minReplicas` | (default `1`) Runners kept when the queue is idle. |
-| `runtime` | (default `standard`) `standard`, `dind`, `kata` or `sysbox`. See [Runtimes](#runtimes). |
+| `runtime` | (default `standard`) `standard`, `dind`, `kata`, `nitro` or `sysbox`. See [Runtimes](#runtimes). |
 | `ephemeralAgent` | (default `false`) Replace the agent after every job, with a clean checkout. The Pod and its plugin cache persist. See [Ephemeral agents](#ephemeral-agents). |
 | `terminationGracePeriodSeconds` | (default `3600`) Longest time an agent may take to drain its job. |
 | `rollingUpdate.maxUnavailable` | (default `0`) Maximum unavailable runner Pods during a rollout, as a nonnegative count or percentage string from `"0%"` to `"100%"`. |
@@ -684,8 +703,8 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `cooldownPeriod` | (default `60`) Seconds the scaling metric must be inactive before KEDA scales a pool with `minReplicas: 0` to zero. See [Autoscaling](#autoscaling). |
 | `scaleDownStabilizationWindowSeconds` | (default `60`) Seconds the HPA waits before removing runners after the desired count drops (0–3600), except when scaling to zero. |
 | `image` | (default `buildkite/agent:4`) Agent image. It needs `/bin/sh`, except for persistent `standard` agents. |
-| `resources` | (default none) Kubernetes `requests` and `limits` for the agent container. With `dind`, `kata` or `sysbox` and `ephemeralAgent`, agents run inside the Docker daemon, so use [`docker.resources`](#docker-settings) instead. |
-| `docker` | Docker daemon settings for `dind`, `kata` and `sysbox`. See [Docker settings](#docker-settings). |
+| `resources` | (default none) Kubernetes `requests` and `limits` for the agent container. On Docker runners with `ephemeralAgent`, agents run inside the Docker daemon, so use [`docker.resources`](#docker-settings) instead. |
+| `docker` | Docker daemon settings for `dind`, `kata`, `nitro` and `sysbox`. See [Docker settings](#docker-settings). |
 
 For faster rollouts with spare cluster capacity, increase `maxSurge` while
 keeping `maxUnavailable: 0`. Set it for every pool or override one pool:
@@ -709,8 +728,7 @@ resources while their agents drain jobs, beyond the `maxSurge` budget.
 
 ### Docker settings
 
-`dind`, `kata` and `sysbox` runners also take Docker daemon settings under
-`docker`:
+Docker runners also take daemon settings under `docker`:
 
 | Setting | Description |
 | --- | --- |

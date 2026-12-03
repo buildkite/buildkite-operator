@@ -2,7 +2,7 @@
 # under runnerPools.<name>.
 defaults:
 
-  # standard, dind, kata or sysbox. See the README's "Runtimes".
+  # standard, dind, kata, nitro or sysbox. See the README's "Runtimes".
   # - standard: the agent alone, with no Docker daemon.
   # - dind: adds a privileged Docker daemon, on any node. The namespace must
   #   allow privileged Pods (Pod Security Admission level privileged).
@@ -11,26 +11,29 @@ defaults:
   # - kata: adds a Docker daemon, privileged inside a VM. Needs RuntimeClass
   #   kata-qemu-runtime-rs, KVM-capable nodes and, like dind, a namespace that
   #   allows privileged Pods.
+  # - nitro: adds a privileged Docker daemon inside an Amazon EKS Nitro Sandbox.
+  #   Needs EKS 1.36+, RuntimeClass isolated-sandbox, and a namespace that
+  #   allows privileged Pods. The RuntimeClass handles node placement.
   # - sysbox: adds an unprivileged Docker daemon. Needs RuntimeClass
   #   sysbox-runc and nodes that support Kubernetes user namespaces.
-  # dind, kata and sysbox run the daemon as a native sidecar, which needs
-  # Kubernetes 1.29 or later. The chart doesn't install kata or sysbox. Label
-  # and taint (NoSchedule) their nodes with
+  # Docker runtimes run the daemon as a native sidecar, which needs Kubernetes
+  # 1.29 or later. The chart doesn't install runtimes. Label and taint
+  # (NoSchedule) Kata and Sysbox nodes with
   # experiments.buildkite.com/runtime=<runtime>, and make their installers
   # select and tolerate those nodes.
   runtime: standard
 
   # Whether each runner's agent is replaced after every job. Runner Pods
   # persist either way, and only autoscaling adds or removes them.
-  # - false: one agent runs job after job. Files, processes and, with dind,
-  #   kata or sysbox, Docker containers, networks and volumes carry over.
+  # - false: one agent runs job after job. Files, processes and, on Docker
+  #   runtimes, Docker containers, networks and volumes carry over.
   #   Reused checkouts make builds start faster.
   # - true: after each job, a new agent named <pod>-<suffix> registers with a
   #   clean checkout. What else resets depends on runtime:
   #   - standard: only the agent process restarts, and the build directory is
   #     emptied. /tmp, the home directory, installed packages and leftover
   #     processes persist.
-  #   - dind, kata, sysbox: each agent is a fresh container, and the job's
+  #   - Docker runtimes: each agent is a fresh container, and the job's
   #     containers, networks, volumes and workspace outside plugins are removed.
   #     Unused images and build cache are pruned. The configured agent images
   #     and DOCKER_CONFIG (including registry logins) persist.
@@ -78,11 +81,11 @@ defaults:
     tag: "4"
     pullPolicy: Always
 
-  # Agent container requests and limits. Ephemeral dind, kata and sysbox
+  # Agent container requests and limits. On Docker runtimes, ephemeral
   # agents run inside the Docker daemon and share docker.resources instead.
   resources: {}
 
-  # Docker daemon for dind, kata and sysbox. Its resources also bound
+  # Docker daemon for dind, kata, nitro and sysbox. Its resources also bound
   # ephemeral agents' containers.
   docker:
     image:
@@ -122,7 +125,7 @@ defaults:
     # runners ignore it.
     defaultStepImage: ""
 
-    # Image to run ephemeral dind, kata and sysbox agents in. Rejected for other
+    # Image to run ephemeral agents on Docker runtimes. Rejected for other
     # pools. The agent binary still comes from image. docker.image must be
     # Docker 29+, and the chart switches it to the containerd image store. See
     # the README's "Agent runtime image".
@@ -154,9 +157,8 @@ defaults:
 #     minReplicas: 0
 #     maxReplicas: 4
 #
-#   # Persistent dind agents for trusted jobs on clusters that can't run kata
-#   # or sysbox: one long-lived agent per Pod next to a privileged Docker
-#   # daemon, on any node.
+#   # Persistent dind agents for trusted jobs: one long-lived agent per Pod
+#   # next to a privileged Docker daemon, on any node.
 #   docker:
 #     queue: docker
 #     runtime: dind
@@ -182,7 +184,7 @@ defaults:
 # with no idle runners, set minReplicas: 0. maxReplicas must be at least 1.
 runnerPools: {}
 
-# Image and resources for dind, kata and sysbox runners' helper containers: the
+# Image and resources for Docker runners' helper containers: the
 # supervisor that starts ephemeral agents, and the init container that copies
 # registryCredentials into the Docker client config. Digest pins the
 # multi-platform index.
@@ -230,7 +232,7 @@ deletionCost:
       memory: 64Mi
 
 # OCI Accelerator (https://github.com/buildkite/oci-accelerator) caches image
-# pulls on its nodes' disks for dind, kata and sysbox pools with
+# pulls on its nodes' disks for Docker pools with
 # docker.ociAccelerator. Their Docker daemons send all HTTPS traffic through
 # it, so their pulls fail while it's unavailable.
 ociAccelerator:
@@ -347,7 +349,7 @@ metricsToken:
     key: authorization
 
 # Registry credentials. Every Pod in the release uses them as
-# imagePullSecrets. dind, kata and sysbox runners also add them to the Docker
+# imagePullSecrets. Docker runners also add them to the Docker
 # client config (DOCKER_CONFIG) for the Pod's lifetime, so jobs' pulls, runs
 # and builds are authenticated. Any job can read them.
 registryCredentials:

@@ -18,20 +18,23 @@ Buildkite runners are installed in {{ .Release.Namespace }}. KEDA scales each ru
 {{- $needed = append $needed (printf "%s needs RuntimeClass %s and nodes labelled and tainted experiments.buildkite.com/runtime=%s" $runtime (get $classes $runtime) $runtime) }}
 {{- end }}
 {{- end }}
+{{- if has "nitro" $runtimes }}
+{{- $needed = append $needed "nitro needs EKS 1.36 or later, RuntimeClass isolated-sandbox, and Nitro Sandbox-capable nodes" }}
+{{- end }}
 {{- if $needed }}
 
 This chart does not install container runtimes: {{ join "; " $needed }}.
 If runner Pods don't start, check the ReplicaSet events for "RuntimeClass not found" and the Pods for FailedScheduling.
 {{- end }}
 {{- $privileged := list }}
-{{- range $runtime := list "dind" "kata" }}
+{{- range $runtime := list "dind" "kata" "nitro" }}
 {{- if has $runtime $runtimes }}
 {{- $privileged = append $privileged $runtime }}
 {{- end }}
 {{- end }}
 {{- if $privileged }}
 
-{{ join " and " $privileged }} runner Pods include a privileged Docker daemon, so the namespace must allow privileged Pods (Pod Security Admission level "privileged"). If runner Pods don't appear, check the ReplicaSet events for "violates PodSecurity".
+{{ join ", " $privileged }} runner Pods include a privileged Docker daemon, so the namespace must allow privileged Pods (Pod Security Admission level "privileged"). If runner Pods don't appear, check the ReplicaSet events for "violates PodSecurity".
 {{- end }}
 {{- if has "dind" $runtimes }}
 
@@ -67,7 +70,7 @@ The chart generated the accelerator's CA in Secret {{ include "buildkite-operato
 {{- end }}
 {{- else }}
 
-ociAccelerator.enabled is true, but no dind, kata or sysbox runner pool uses it, so it was not installed.
+ociAccelerator.enabled is true, but no Docker runner pool uses it, so it was not installed.
 {{- end }}
 {{- end }}
 {{- else }}

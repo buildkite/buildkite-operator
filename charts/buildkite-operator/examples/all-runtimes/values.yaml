@@ -46,3 +46,8 @@ runnerPools:
     docker:
       ociAccelerator: false
       agentRuntimeImage: buildkite/agent-base:ubuntu-noble-hosted-toolchains
+
+  nitro:
+    queue: nitro
+    runtime: nitro
+    maxReplicas: 4

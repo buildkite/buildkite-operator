@@ -50,7 +50,8 @@ How to write and organize the chart's documentation.
   "entry" or "queue" for the pool.
 - **runner Pod:** the Kubernetes Pod. Use "agent" only for the Buildkite
   agent process inside it, which runs jobs, is busy or idle, and drains.
-- **runtime:** the `runtime` setting (`standard`, `dind`, `kata`, `sysbox`).
+- **runtime:** the `runtime` setting (`standard`, `dind`, `kata`, `nitro`,
+  `sysbox`).
   Don't call `dind` isolation.
 - **OCI Accelerator:** the software, capitalized with no article. Use "the
   accelerator" for what a release deploys, and "accelerator replicas" for the
