@@ -58,6 +58,10 @@ defaults:
   # 0 to 3600.
   scaleDownStabilizationWindowSeconds: 60
 
+  # Most runners the HPA adds every 15 seconds. Set it to maxReplicas to add
+  # runners for every waiting job at once.
+  scaleUpLimit: 5
+
   # Longest time an agent may take to drain its job once a runner is removed.
   terminationGracePeriodSeconds: 3600
 

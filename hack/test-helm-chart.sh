@@ -117,6 +117,7 @@ assert_contains "${direct}" 'target: "1"'
 assert_contains "${direct}" 'activationTarget: "0"'
 assert_contains "${direct}" 'metricType: AverageValue'
 assert_contains "${direct}" $'scaleDown:\n          stabilizationWindowSeconds: 60\n'
+assert_contains "${direct}" $'- type: Pods\n              value: 5\n'
 assert_contains "${direct}" 'valueLocation: "jobs.queues.linux.scheduled"'
 assert_contains "${direct}" "token: \"${TOKEN}\""
 assert_contains "${direct}" "authorization: \"Token ${TOKEN}\""
@@ -384,6 +385,7 @@ multi=$("${HELM}" template test "${CHART_DIR}" \
 	--set-string agentToken.value="${TOKEN}" \
 	--set defaults.minReplicas=2 \
 	--set defaults.scaleDownStabilizationWindowSeconds=120 \
+	--set defaults.scaleUpLimit=20 \
 	--set-string runnerPools.linux-kata.queue=linux \
 	--set-string runnerPools.linux-kata.runtime=kata \
 	--set runnerPools.linux-kata.maxReplicas=10 \
@@ -393,6 +395,7 @@ multi=$("${HELM}" template test "${CHART_DIR}" \
 	--set runnerPools.build-sysbox.minReplicas=0 \
 	--set runnerPools.build-sysbox.maxReplicas=4 \
 	--set runnerPools.build-sysbox.scaleDownStabilizationWindowSeconds=0 \
+	--set runnerPools.build-sysbox.scaleUpLimit=4 \
 	--set-string runnerPools.build-sysbox.docker.resources.limits.memory=16Gi)
 count_kind() { grep -c "^kind: $2\$" <<<"$1" || true; }
 for kind in Secret TriggerAuthentication ServiceAccount Role RoleBinding ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do
@@ -426,10 +429,12 @@ sysbox_scaling=$(document "${multi}" ScaledObject test-build-sysbox)
 assert_contains "${kata_scaling}" "minReplicaCount: 2" # Inherited from defaults.
 assert_contains "${kata_scaling}" "maxReplicaCount: 10"
 assert_contains "${kata_scaling}" $'scaleDown:\n          stabilizationWindowSeconds: 120\n' # Inherited from defaults.
+assert_contains "${kata_scaling}" $'- type: Pods\n              value: 20\n' # Inherited from defaults.
 assert_contains "${kata_scaling}" 'valueLocation: "jobs.queues.linux.running"'
 assert_contains "${sysbox_scaling}" "minReplicaCount: 0" # Overridden to zero.
 assert_contains "${sysbox_scaling}" "maxReplicaCount: 4"
 assert_contains "${sysbox_scaling}" $'scaleDown:\n          stabilizationWindowSeconds: 0\n' # Overridden to zero.
+assert_contains "${sysbox_scaling}" $'- type: Pods\n              value: 4\n' # Overridden per pool.
 assert_contains "${sysbox_scaling}" 'valueLocation: "jobs.queues.build.scheduled"'
 assert_contains "${multi}" "name: test-buildkite-operator-ephemeral-agent"
 
@@ -1076,6 +1081,11 @@ assert_fails "maximum: got 3,601, want 3,600" \
 	--set-string runnerPools.linux.queue=linux \
 	--set runnerPools.linux.maxReplicas=1 \
 	--set runnerPools.linux.scaleDownStabilizationWindowSeconds=3601 \
+	--set-string agentToken.value="${TOKEN}"
+assert_fails "minimum: got 0, want 1" \
+	--set-string runnerPools.linux.queue=linux \
+	--set runnerPools.linux.maxReplicas=1 \
+	--set runnerPools.linux.scaleUpLimit=0 \
 	--set-string agentToken.value="${TOKEN}"
 assert_fails "does not match pattern" \
 	--set-string runnerPools.linux.queue=linux \
