@@ -2,7 +2,8 @@
 # and ephemeral agents, scale to zero, tokens from existing Secrets, image pull
 # caching through two independent OCI Accelerator replicas, which one pool
 # opts out of, and step images, which another opts out of, and a composed
-# agent runtime. Two Docker pools share a queue with proportional scaling.
+# agent runtime. Two Docker pools share a queue with proportional scaling, and
+# the dind pool runs on dedicated nodes.
 # Run `make helm-examples` after changing this file or the chart to update
 # rendered.yaml and NOTES.txt.
 agentToken:
@@ -37,6 +38,13 @@ runnerPools:
     runtime: dind
     maxReplicas: 4
     scalingFormula: "(scheduled + running) * 0.25"
+    nodeSelector:
+      example.com/node-role: dind
+    tolerations:
+      - key: example.com/dind
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
 
   untrusted:
     queue: untrusted

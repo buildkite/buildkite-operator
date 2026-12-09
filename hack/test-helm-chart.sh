@@ -199,6 +199,7 @@ assert_contains "${kata}" 'cluster-autoscaler.kubernetes.io/safe-to-evict: "fals
 sysbox=$(render --set-string agentToken.value="${TOKEN}" --set-string runnerPools.linux.runtime=sysbox)
 assert_contains "${sysbox}" "runtimeClassName: sysbox-runc"
 assert_contains "${sysbox}" "hostUsers: false"
+assert_contains "${sysbox}" $'      nodeSelector:\n        experiments.buildkite.com/runtime: sysbox\n      tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: sysbox\n      initContainers:'
 assert_contains "${sysbox}" "- --storage-driver=overlay2"
 assert_contains "${sysbox}" 'value: "queue=linux,runtime=sysbox"'
 if [[ "${sysbox}" == *"name: supervisor"* ]]; then
@@ -223,6 +224,11 @@ for unexpected in "runtimeClassName:" "nodeSelector:" "tolerations:" "hostUsers:
 		exit 1
 	fi
 done
+# A pool's nodeSelector and tolerations keep its runners on dedicated nodes.
+dedicated_dind=$(render --set-string agentToken.value="${TOKEN}" --set-string runnerPools.linux.runtime=dind \
+	--set-string 'runnerPools.linux.nodeSelector.example\.com/node-role=dind' \
+	--set-json 'runnerPools.linux.tolerations=[{"key":"example.com/dind","operator":"Equal","value":"true","effect":"NoSchedule"}]')
+assert_contains "$(document "${dedicated_dind}" Deployment test-linux)" $'      nodeSelector:\n        example.com/node-role: dind\n      tolerations:\n        - effect: NoSchedule\n          key: example.com/dind\n          operator: Equal\n          value: "true"\n      initContainers:'
 ephemeral_dind=$(render --set-string agentToken.value="${TOKEN}" --set-string runnerPools.linux.runtime=dind --set runnerPools.linux.ephemeralAgent=true)
 ephemeral_dind_runner=$(document "${ephemeral_dind}" Deployment test-linux)
 assert_contains "${ephemeral_dind_runner}" "- name: supervisor"
@@ -386,6 +392,8 @@ multi=$("${HELM}" template test "${CHART_DIR}" \
 	--set defaults.minReplicas=2 \
 	--set defaults.scaleDownStabilizationWindowSeconds=120 \
 	--set defaults.scaleUpLimit=20 \
+	--set-string 'defaults.nodeSelector.example\.com/tier=ci' \
+	--set-json 'defaults.tolerations=[{"key":"example.com/ci","operator":"Exists"}]' \
 	--set-string runnerPools.linux-kata.queue=linux \
 	--set-string runnerPools.linux-kata.runtime=kata \
 	--set runnerPools.linux-kata.maxReplicas=10 \
@@ -396,6 +404,8 @@ multi=$("${HELM}" template test "${CHART_DIR}" \
 	--set runnerPools.build-sysbox.maxReplicas=4 \
 	--set runnerPools.build-sysbox.scaleDownStabilizationWindowSeconds=0 \
 	--set runnerPools.build-sysbox.scaleUpLimit=4 \
+	--set-string 'runnerPools.build-sysbox.nodeSelector.example\.com/disk=nvme' \
+	--set-json 'runnerPools.build-sysbox.tolerations=[{"key":"example.com/nvme","operator":"Exists"}]' \
 	--set-string runnerPools.build-sysbox.docker.resources.limits.memory=16Gi)
 count_kind() { grep -c "^kind: $2\$" <<<"$1" || true; }
 for kind in Secret TriggerAuthentication ServiceAccount Role RoleBinding ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do
@@ -418,6 +428,10 @@ assert_contains "${sysbox_runner}" 'value: "queue=build,runtime=sysbox"'
 assert_contains "${sysbox_runner}" 'buildkite.com/runner-pool: "build-sysbox"'
 assert_contains "${sysbox_runner}" "memory: 16Gi"
 assert_contains "${sysbox_runner}" 'cpu: "4"' # Inherited alongside the memory override.
+# kata and sysbox keep their runtime label and toleration. A pool's labels are
+# added to the defaults', and its tolerations replace the defaults'.
+assert_contains "${kata_runner}" $'      nodeSelector:\n        example.com/tier: ci\n        experiments.buildkite.com/runtime: kata\n      tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata\n        - key: example.com/ci\n          operator: Exists\n      initContainers:'
+assert_contains "${sysbox_runner}" $'      nodeSelector:\n        example.com/disk: nvme\n        example.com/tier: ci\n        experiments.buildkite.com/runtime: sysbox\n      tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: sysbox\n        - key: example.com/nvme\n          operator: Exists\n      initContainers:'
 # Each Deployment must select only its own entry's Pods; otherwise a release's
 # Deployments would adopt each other's runners.
 for entry in linux-kata build-sysbox; do
@@ -1086,6 +1100,11 @@ assert_fails "minimum: got 0, want 1" \
 	--set-string runnerPools.linux.queue=linux \
 	--set runnerPools.linux.maxReplicas=1 \
 	--set runnerPools.linux.scaleUpLimit=0 \
+	--set-string agentToken.value="${TOKEN}"
+assert_fails "nodeSelector/zone': got number, want string" \
+	--set-string runnerPools.linux.queue=linux \
+	--set runnerPools.linux.maxReplicas=1 \
+	--set runnerPools.linux.nodeSelector.zone=1 \
 	--set-string agentToken.value="${TOKEN}"
 assert_fails "does not match pattern" \
 	--set-string runnerPools.linux.queue=linux \

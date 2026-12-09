@@ -260,7 +260,29 @@ kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=privilege
 ```
 
 The chart adds no node selector or toleration for `dind`, so its Pods can land
-on any node. Dedicated `dind` nodes aren't configurable yet.
+on any node. To keep them on dedicated nodes, label and taint those nodes, then
+set `nodeSelector` and `tolerations` on the pool:
+
+```yaml
+runnerPools:
+  docker:
+    queue: docker
+    runtime: dind
+    maxReplicas: 4
+    nodeSelector:
+      example.com/node-role: dind
+    tolerations:
+      - key: example.com/dind
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+```
+
+- The label and taint are yours to choose. Any node label works, including the
+  ones your node autoscaler or cloud provider adds.
+- The taint keeps other Pods off the nodes, and the label keeps the runners on
+  them.
+- Both settings work with every runtime, and in `defaults`.
 
 ### Bind mounts
 
@@ -685,6 +707,8 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `cooldownPeriod` | (default `60`) Seconds the scaling metric must be inactive before KEDA scales a pool with `minReplicas: 0` to zero. See [Autoscaling](#autoscaling). |
 | `scaleDownStabilizationWindowSeconds` | (default `60`) Seconds the HPA waits before removing runners after the desired count drops (0–3600), except when scaling to zero. |
 | `scaleUpLimit` | (default `5`) Most runners the HPA adds every 15 seconds. Set it to `maxReplicas` to add runners for every waiting job at once. |
+| `nodeSelector` | (default none) Node labels the runner Pods require. A pool's labels are added to the ones in `defaults`. `kata` and `sysbox` pools also require their runtime's label. See [Privileged Docker-in-Docker](#privileged-docker-in-docker). |
+| `tolerations` | (default none) Kubernetes tolerations for the runner Pods. A pool's list replaces the one in `defaults`. `kata` and `sysbox` pools also tolerate their runtime's taint. |
 | `image` | (default `buildkite/agent:4`) Agent image. It needs `/bin/sh`, except for persistent `standard` agents. |
 | `resources` | (default none) Kubernetes `requests` and `limits` for the agent container. With `dind`, `kata` or `sysbox` and `ephemeralAgent`, agents run inside the Docker daemon, so use [`docker.resources`](#docker-settings) instead. |
 | `docker` | Docker daemon settings for `dind`, `kata` and `sysbox`. See [Docker settings](#docker-settings). |
