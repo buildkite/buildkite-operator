@@ -418,7 +418,8 @@ changes in [Agent runtime image](docs/appendices.md#agent-runtime-image).
 
 KEDA polls Buildkite's Agent Metrics API and sizes each runner pool between
 `minReplicas` (one by default) and `maxReplicas`. By default, the pool targets
-its queue's `scheduled + running` job count.
+its queue's `scheduled + running` job count. It adds up to `scaleUpLimit`
+runners every 15 seconds until it reaches that count.
 
 Scaling in happens in one of two ways:
 
@@ -683,6 +684,7 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `scalingFormula` | (default `scheduled + running`) KEDA expression for the desired runner count using the named metrics `scheduled` and `running`. See [Scaling formula](#scaling-formula). |
 | `cooldownPeriod` | (default `60`) Seconds the scaling metric must be inactive before KEDA scales a pool with `minReplicas: 0` to zero. See [Autoscaling](#autoscaling). |
 | `scaleDownStabilizationWindowSeconds` | (default `60`) Seconds the HPA waits before removing runners after the desired count drops (0–3600), except when scaling to zero. |
+| `scaleUpLimit` | (default `5`) Most runners the HPA adds every 15 seconds. Set it to `maxReplicas` to add runners for every waiting job at once. |
 | `image` | (default `buildkite/agent:4`) Agent image. It needs `/bin/sh`, except for persistent `standard` agents. |
 | `resources` | (default none) Kubernetes `requests` and `limits` for the agent container. With `dind`, `kata` or `sysbox` and `ephemeralAgent`, agents run inside the Docker daemon, so use [`docker.resources`](#docker-settings) instead. |
 | `docker` | Docker daemon settings for `dind`, `kata` and `sysbox`. See [Docker settings](#docker-settings). |
