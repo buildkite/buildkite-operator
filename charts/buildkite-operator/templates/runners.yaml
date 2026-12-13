@@ -274,6 +274,12 @@ spec:
               readOnly: true
             - name: docker-config
               mountPath: {{ $dockerConfig }}
+            {{- if $r.agentEnvSecret }}
+            # agentEnvSecret, which supervisor.sh passes to each agent it starts.
+            - name: agent-env
+              mountPath: /etc/buildkite-agent-env
+              readOnly: true
+            {{- end }}
         {{- else }}
         # Run the Buildkite agent, which takes jobs from the pool's queue.
         - name: agent
@@ -293,6 +299,12 @@ spec:
           {{- else }}
           command: ["/usr/local/bin/buildkite-agent"]
           args: ["start"]
+          {{- end }}
+          {{- with $r.agentEnvSecret }}
+          # Variables below override agentEnvSecret's keys of the same name.
+          envFrom:
+            - secretRef:
+                name: {{ . | quote }}
           {{- end }}
           env:
             # Ignore the agent image's config file, so these variables configure it.
@@ -441,6 +453,12 @@ spec:
         - name: docker-config
           emptyDir:
             sizeLimit: 16Mi
+        {{- if and $supervised $r.agentEnvSecret }}
+        # Variables for each agent the supervisor starts.
+        - name: agent-env
+          secret:
+            secretName: {{ $r.agentEnvSecret | quote }}
+        {{- end }}
         {{- if $registryCredentials }}
         # registryCredentials to copy into the Docker client config when the Pod starts.
         - name: registry-credentials

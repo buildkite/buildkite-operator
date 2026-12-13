@@ -25,10 +25,17 @@ CLI_IMAGE=$(image_for supervisor)
 STEP_IMAGE_SCRIPT=$(grep -A1 -- '- name: STEP_IMAGE_SCRIPT$' <<<"${rendered}" | sed -n 's/^ *value: //p')
 [[ "${STEP_IMAGE_SCRIPT}" == /opt/step-image/step-image.sh ]]
 ID="bk-supervisor-test-$$"
+# Stands in for the mounted agentEnvSecret. BUILDKITE_BUILD_PATH checks that
+# the supervisor's own setting wins over a key with the same name.
+AGENT_ENV_DIR=$(mktemp -d)
+chmod 755 "${AGENT_ENV_DIR}"
+printf 'Authorization: Basic Zmlyc3Q=' >"${AGENT_ENV_DIR}/AGENT_ENV_TEST"
+printf '/elsewhere' >"${AGENT_ENV_DIR}/BUILDKITE_BUILD_PATH"
 
 cleanup() {
 	docker rm --force "${ID}-supervisor" "${ID}-dockerd" >/dev/null 2>&1 || true
 	docker volume rm "${ID}-run" "${ID}-workspace" "${ID}-docker-config" "${ID}-data" >/dev/null 2>&1 || true
+	rm -rf "${AGENT_ENV_DIR}"
 }
 trap cleanup EXIT
 
@@ -97,6 +104,8 @@ fi
 	{ echo "Agent did not inherit the default command image" >&2; exit 68; }
 [ "$RUNNER_CPU_LIMIT_MILLICORES" = 1500 ] ||
 	{ echo "Agent did not receive the step-image CPU limit" >&2; exit 72; }
+[ "$AGENT_ENV_TEST" = "$(cat "$DOCKER_CONFIG/expected-agent-env")" ] && [ "$BUILDKITE_BUILD_PATH" = /buildkite/builds ] ||
+	{ echo "Agent did not receive agentEnvSecret below the supervisor's settings" >&2; exit 73; }
 touch "$DOCKER_CONFIG/seen-$BUILDKITE_AGENT_NAME"
 mkdir -p /buildkite/builds
 touch "/buildkite/builds/$BUILDKITE_AGENT_NAME"
@@ -129,6 +138,7 @@ EOF
 	TEST_AGENT_RUNTIME_IMAGE=test-agent-runtime:quit
 fi
 docker exec "${ID}-dockerd" sh -c 'printf "%s" "$1" >"$2/expected-runtime"' sh "${expected}" "${DOCKER_CONFIG_DIR}"
+docker exec -i "${ID}-dockerd" sh -c 'cat >"$1/expected-agent-env"' sh "${DOCKER_CONFIG_DIR}" <"${AGENT_ENV_DIR}/AGENT_ENV_TEST"
 # Fail a prune on demand while leaving all other Docker operations real.
 docker exec -i "${ID}-dockerd" sh -c 'mkdir -p "$1/bin" && cat >"$1/bin/docker" && chmod +x "$1/bin/docker"' sh "${DOCKER_CONFIG_DIR}" <<'EOF'
 #!/bin/sh
@@ -142,6 +152,7 @@ start_supervisor() {
 		--volume "${ID}-run:/var/run" \
 		--volume "${ID}-docker-config:${DOCKER_CONFIG_DIR}" \
 		--volume "$(pwd)/${SCRIPT}:/opt/supervisor/supervisor.sh:ro" \
+		--volume "${AGENT_ENV_DIR}:/etc/buildkite-agent-env:ro" \
 		--env "DOCKER_CONFIG=${DOCKER_CONFIG_DIR}" \
 		--env "AGENT_IMAGE=$1" --env BUILDKITE_AGENT_TOKEN=unused \
 		--env "AGENT_RUNTIME_IMAGE=${TEST_AGENT_RUNTIME_IMAGE:-}" \
@@ -178,6 +189,9 @@ inner network create leftover >/dev/null
 inner exec buildkite-agent sh -c 'mkdir -p "$BUILDKITE_PLUGINS_PATH/$BUILDKITE_AGENT_NAME/cached-plugin/.git" &&
 	touch /buildkite/builds/leftover-file /buildkite/.leftover'
 
+# The next agent reads the Secret's current values.
+printf 'Authorization: Basic c2Vjb25k' >"${AGENT_ENV_DIR}/AGENT_ENV_TEST"
+docker exec -i "${ID}-dockerd" sh -c 'cat >"$1/expected-agent-env"' sh "${DOCKER_CONFIG_DIR}" <"${AGENT_ENV_DIR}/AGENT_ENV_TEST"
 docker exec "${ID}-dockerd" touch "/buildkite/release-${first}"
 wait_for "replacement agent" new_agent_running "${first}"
 second=$(agent_name)

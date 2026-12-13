@@ -7,7 +7,7 @@
       "allOf": [
         { "$ref": "#/$defs/runnerSettings" },
         {
-          "required": ["runtime", "ephemeralAgent", "minReplicas", "pollingInterval", "scalingFormula", "cooldownPeriod", "scaleDownStabilizationWindowSeconds", "scaleUpLimit", "terminationGracePeriodSeconds", "rollingUpdate", "image", "resources", "docker"],
+          "required": ["runtime", "ephemeralAgent", "minReplicas", "pollingInterval", "scalingFormula", "cooldownPeriod", "scaleDownStabilizationWindowSeconds", "scaleUpLimit", "terminationGracePeriodSeconds", "rollingUpdate", "image", "resources", "agentEnvSecret", "docker"],
           "properties": {
             "rollingUpdate": { "required": ["maxUnavailable", "maxSurge"] },
             "image": { "required": ["repository", "tag", "pullPolicy"] },
@@ -248,6 +248,7 @@
         },
         "image": { "$ref": "#/$defs/image" },
         "resources": { "type": "object" },
+        "agentEnvSecret": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$" },
         "docker": {
           "type": "object",
           "additionalProperties": false,

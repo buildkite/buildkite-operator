@@ -3,6 +3,8 @@
 # caching through two independent OCI Accelerator replicas, which one pool
 # opts out of, and step images, which another opts out of, and a composed
 # agent runtime. Two Docker pools share a queue with proportional scaling.
+# Two pools take agent environment variables from a Secret, one with a
+# supervisor and one without.
 # Run `make helm-examples` after changing this file or the chart to update
 # rendered.yaml and NOTES.txt.
 agentToken:
@@ -22,6 +24,7 @@ runnerPools:
     queue: linux
     ephemeralAgent: true
     maxReplicas: 10
+    agentEnvSecret: agent-env
 
   docker-builds:
     queue: docker-builds
@@ -43,6 +46,7 @@ runnerPools:
     runtime: kata
     ephemeralAgent: true
     maxReplicas: 6
+    agentEnvSecret: agent-env
     docker:
       ociAccelerator: false
       agentRuntimeImage: buildkite/agent-base:ubuntu-noble-hosted-toolchains

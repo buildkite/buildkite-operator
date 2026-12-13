@@ -86,6 +86,15 @@ defaults:
   # agents run inside the Docker daemon and share docker.resources instead.
   resources: {}
 
+  # Name of a Secret in the release namespace whose keys become environment
+  # variables of each agent, and so of its jobs, hooks and plugin checkouts.
+  # Keys must be valid variable names. Settings the chart manages take
+  # precedence. Every job on the pool can read these values. Ephemeral dind,
+  # kata and sysbox agents read the Secret when each agent starts; other
+  # agents read it when their Pod starts. Empty sets nothing. See the
+  # README's "Agent environment".
+  agentEnvSecret: ""
+
   # Docker daemon for dind, kata and sysbox. Its resources also bound
   # ephemeral agents' containers.
   docker:

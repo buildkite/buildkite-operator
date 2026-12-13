@@ -556,6 +556,44 @@ When credentials change:
 - Pulls through [OCI Accelerator](#image-pull-caching) use the credentials
   unchanged.
 
+## Agent environment
+
+To give agents and their jobs extra environment variables, such as a token for
+cloning plugins from GitHub, create a Secret in the release namespace and set
+`agentEnvSecret` to its name:
+
+```yaml
+defaults:
+  agentEnvSecret: agent-env
+```
+
+Each key in the Secret becomes a variable with the same name:
+
+- Agents use it, and so do their hooks, plugin checkouts and commands. With
+  step images, jobs get it inside the step's image too.
+- Variables the chart sets, such as `BUILDKITE_BUILD_PATH`, win over keys
+  with the same name.
+- Any job on the pool can read the values, so give tokens only the access the
+  pool's jobs need.
+
+Git reads `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`
+as configuration. This Secret makes Git authenticate every clone from the
+`buildkite-plugins` organization on GitHub, which avoids GitHub's limits on
+anonymous clones when many new runners check out plugins at once:
+
+```bash
+# A GitHub token with read access to public repositories
+token=github_pat_...
+kubectl create secret generic agent-env \
+  --namespace buildkite-runner-stack \
+  --from-literal=GIT_CONFIG_COUNT=1 \
+  --from-literal=GIT_CONFIG_KEY_0=http.https://github.com/buildkite-plugins/.extraHeader \
+  --from-literal=GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64 -w0)"
+```
+
+When the Secret changes, ephemeral `dind`, `kata` and `sysbox` agents use the
+new values from their next job. Restart the runner Deployments for other pools.
+
 ## Image pull caching
 
 The `dind`, `kata` and `sysbox` Docker daemons can pull images through
@@ -688,6 +726,7 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `scaleUpLimit` | (default `5`) Most runners the HPA adds every 15 seconds. Set it to `maxReplicas` to add runners for every waiting job at once. |
 | `image` | (default `buildkite/agent:4`) Agent image. It needs `/bin/sh`, except for persistent `standard` agents. |
 | `resources` | (default none) Kubernetes `requests` and `limits` for the agent container. With `dind`, `kata` or `sysbox` and `ephemeralAgent`, agents run inside the Docker daemon, so use [`docker.resources`](#docker-settings) instead. |
+| `agentEnvSecret` | (default none) Name of a Secret whose keys become environment variables of the agents and their jobs. See [Agent environment](#agent-environment). |
 | `docker` | Docker daemon settings for `dind`, `kata` and `sysbox`. See [Docker settings](#docker-settings). |
 
 For faster rollouts with spare cluster capacity, increase `maxSurge` while
