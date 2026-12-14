@@ -64,6 +64,27 @@ spec:
         - {key: experiments.buildkite.com/runtime, operator: Equal, value: sysbox, effect: NoSchedule}
 ```
 
+### Setting up AWS Nitro Sandboxes
+
+`runtime: nitro` needs Amazon EKS 1.36 or later and the `isolated-sandbox`
+RuntimeClass. EKS Auto Mode provisions compatible nodes for this RuntimeClass.
+For other node groups, follow [Run a pod in isolated mode](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-isolated-setup.html)
+to prepare the nodes and RuntimeClass before installing the chart.
+
+The chart sets `runtimeClassName: isolated-sandbox` on the runner Pod and
+leaves node selection and tolerations to that RuntimeClass. The namespace must
+allow privileged Pods because the Docker daemon is privileged inside the
+sandbox. Nitro does not fall back to the node's default runtime.
+
+Check that the RuntimeClass exists on your target cluster:
+
+```bash
+kubectl get runtimeclass isolated-sandbox
+```
+
+See the [AWS Nitro Sandbox limitations](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-limitations.html),
+including how sandboxes report ephemeral storage usage.
+
 ### Custom agent images
 
 If you replace the agent `image`, check that it still has what the chart's
@@ -108,7 +129,7 @@ How each runtime replaces the agent after every job. See
   then runs `buildkite-agent start --disconnect-after-job` again.
   The container never restarts, so restart backoff doesn't delay the next job.
   The agent image needs `/bin/sh`.
-- `dind`, `kata`, `sysbox`: a supervisor starts each agent as a fresh container
+- Docker runtimes: a supervisor starts each agent as a fresh container
   in the Pod's Docker daemon. After each job it removes the job's containers,
   networks and volumes, and clears `/buildkite` except for `/buildkite/plugins`.
   Image and build caches persist until the [cache pruning](#cache-pruning)
@@ -128,9 +149,9 @@ Ephemeral agents also behave as follows:
 
 #### Cache pruning
 
-With ephemeral `dind`, `kata` and `sysbox` agents, the supervisor measures
-allocated disk usage in `/var/lib/docker` after ordinary cleanup and before
-starting the next agent. At `docker.pruneThresholdPercent` of
+With ephemeral agents on Docker runtimes, the supervisor measures allocated
+disk usage in `/var/lib/docker` after ordinary cleanup and before starting
+the next agent. At `docker.pruneThresholdPercent` of
 `docker.storage.data` (default 80% of 35Gi, or 28Gi), it prunes all unused Docker
 images and build cache. It retains the configured `image` and optional
 `docker.agentRuntimeImage`.
@@ -160,8 +181,8 @@ until pruning or Pod removal.
 
 ### Step images
 
-On `dind`, `kata` and `sysbox` runners, the agent runs each job through a
-script from the chart instead of `buildkite-agent bootstrap`. When the job has
+On Docker runners, the agent runs each job through a script from the chart
+instead of `buildkite-agent bootstrap`. When the job has
 a step image or a default step image, the script starts a step container in
 the Pod's Docker daemon. See [Step images](../README.md#step-images).
 
@@ -214,8 +235,8 @@ Before you enable it:
   `overlay2` on Sysbox.
 - Changing the setting rolls the pool's Pods, which start with empty image
   caches.
-- CI tests the image mounts in Docker but not on Kata or Sysbox, so test those
-  before rolling it out.
+- CI tests image mounts in Docker, not in Kata, Nitro or Sysbox. Test image
+  mounts on your runtime before you roll them out.
 
 Both images are pulled only when missing, so a cached tag isn't refreshed for
 each job. Coordinate with active jobs before changing either image or
@@ -246,8 +267,8 @@ store.
 
 ### Bind mounts
 
-On `dind`, `kata` and `sysbox` runners, the Docker daemon resolves bind-mount
-sources in its own container, which shares only the `/buildkite` workspace with
+On Docker runners, the daemon resolves bind-mount sources in its own
+container, which shares only the `/buildkite` workspace with
 the agent. See [Bind mounts](../README.md#bind-mounts).
 
 So that the Docker and Docker Compose plugins' `mount-buildkite-agent` option
@@ -297,7 +318,7 @@ annotation from [Scale-in preference](#scale-in-preference) steers it:
   node, so running jobs aren't cut short.
 - An idle runner Pod's `"true"` lets Cluster Autoscaler remove its node, which
   its default `--skip-nodes-with-local-storage=true` would otherwise block for
-  `dind`, `kata` and `sysbox` runners with their disk-backed `emptyDir`
+  Docker runners with their disk-backed `emptyDir`
   volumes.
 
 This is best-effort:
@@ -346,7 +367,7 @@ See [Registry credentials](../README.md#registry-credentials).
 - The CA hook Jobs use a temporary copy of the Secret,
   `<release>-buildkite-operator-registry-credentials-hook`, because they run
   before the Secret exists on install and after it's deleted on uninstall.
-- On `dind`, `kata` and `sysbox` runners, the Docker client configuration
+- On Docker runners, the Docker client configuration
   lives in `/etc/buildkite-agent/docker`, set as `DOCKER_CONFIG` for the agent
   and, with ephemeral agents, for the supervisor and every agent container.
 
@@ -538,7 +559,7 @@ The Docker daemons trust OCI Accelerator's CA for every host, not only
 `registries`, because Docker doesn't read `/etc/docker/certs.d` for Docker Hub
 with the classic image store that `sysbox` uses. The accelerator's node holds
 the CA private key that every accelerated daemon trusts, including those of
-`kata` and `sysbox` pools running untrusted jobs. See OCI Accelerator's
+`kata`, `nitro` and `sysbox` pools running untrusted jobs. See OCI Accelerator's
 [security model](https://github.com/buildkite/oci-accelerator/blob/v0.5.0/docs/deployment.md#security-model).
 
 The CA's private key stays off runner Pods:

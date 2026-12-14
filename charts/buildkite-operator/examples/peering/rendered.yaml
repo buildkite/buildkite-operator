@@ -167,7 +167,7 @@ data:
 
 ---
 # Source: buildkite-operator-chart/templates/step-image.yaml
-# The agent's bootstrap-script on dind, kata and sysbox runners, which runs
+# The agent's bootstrap-script on Docker runners, which runs
 # steps that set image: in that image.
 apiVersion: v1
 kind: ConfigMap

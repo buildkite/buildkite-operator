@@ -59,10 +59,11 @@ values would silently render no runner pools and delete every runner.
 {{- if and (has (toString $settings.rollingUpdate.maxUnavailable) (list "0" "0%")) (has (toString $settings.rollingUpdate.maxSurge) (list "0" "0%")) }}
 {{- fail (printf "runnerPools.%s.rollingUpdate.maxUnavailable and maxSurge must not both be zero" $name) }}
 {{- end }}
-{{- if and $settings.docker.agentRuntimeImage (not (and $settings.ephemeralAgent (has $settings.runtime (list "dind" "kata" "sysbox")))) }}
-{{- fail (printf "runnerPools.%s.docker.agentRuntimeImage requires ephemeralAgent and a dind, kata or sysbox runtime" $name) }}
+{{- $docker := has $settings.runtime (list "dind" "kata" "nitro" "sysbox") }}
+{{- if and $settings.docker.agentRuntimeImage (not (and $settings.ephemeralAgent $docker)) }}
+{{- fail (printf "runnerPools.%s.docker.agentRuntimeImage requires ephemeralAgent and a dind, kata, nitro or sysbox runtime" $name) }}
 {{- end }}
-{{- if has $settings.runtime (list "dind" "kata" "sysbox") }}
+{{- if $docker }}
 {{- $limits := $settings.docker.resources.limits | default dict }}
 {{- $limit := get $limits "ephemeral-storage" }}
 {{- if and (hasKey $limits "ephemeral-storage") (not (kindIs "invalid" $limit)) }}
@@ -122,7 +123,7 @@ Returns "true" when a runner pool's Docker daemon pulls through the OCI
 accelerator. Called with (dict "root" $ "settings" <entry settings>).
 */}}
 {{- define "buildkite-operator.usesOciAccelerator" -}}
-{{- if and .root.Values.ociAccelerator.enabled (has .settings.runtime (list "dind" "kata" "sysbox")) .settings.docker.ociAccelerator -}}
+{{- if and .root.Values.ociAccelerator.enabled (has .settings.runtime (list "dind" "kata" "nitro" "sysbox")) .settings.docker.ociAccelerator -}}
 true
 {{- end }}
 {{- end }}

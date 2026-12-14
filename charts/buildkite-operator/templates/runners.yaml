@@ -15,10 +15,9 @@
 {{- end }}
 {{- range $entry := $entries }}
 {{- $r := $entry.settings }}
-{{- $docker := has $r.runtime (list "dind" "kata" "sysbox") }}
-{{- /* Ephemeral agents run under a supervisor in the Docker daemon with dind,
-kata or sysbox, and in a restart loop inside the agent container with
-standard. */}}
+{{- $docker := has $r.runtime (list "dind" "kata" "nitro" "sysbox") }}
+{{- /* Ephemeral agents run under a supervisor in the Docker daemon on Docker
+runtimes, and in a restart loop inside the agent container with standard. */}}
 {{- $supervised := and $r.ephemeralAgent $docker }}
 {{- $agentLoop := and $r.ephemeralAgent (not $docker) }}
 {{- /* Convert the data volume's Kubernetes quantity to a threshold in KiB,
@@ -99,6 +98,8 @@ spec:
           operator: Equal
           value: kata
           effect: NoSchedule
+      {{- else if eq $r.runtime "nitro" }}
+      runtimeClassName: isolated-sandbox
       {{- else if eq $r.runtime "sysbox" }}
       runtimeClassName: sysbox-runc
       hostUsers: false
@@ -162,7 +163,8 @@ spec:
               value: /etc/ssl/certs:/etc/ssl/oci-accelerator-certs
             {{- end }}
           {{- /* Sysbox's dockerd runs unprivileged: sysbox-runc isolates it in the
-          Pod's user namespace. Kata's is privileged, but only inside the VM.
+          Pod's user namespace. Kata and AWS Nitro Sandboxes run dockerd privileged
+          inside the VM.
           Dind's is privileged on the node itself, with host-level access. */}}
           securityContext:
             privileged: {{ ne $r.runtime "sysbox" }}
