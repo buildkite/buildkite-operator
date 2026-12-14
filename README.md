@@ -1,14 +1,15 @@
 # Buildkite runner stack for Kubernetes
 
-> [!IMPORTANT]
-> This chart is still under heavy development:
+> [!NOTE]
+> This chart is under active development:
 >
 > - Values, defaults and the resources the chart creates can change in any
->   release, including minor ones, without a migration path.
-> - Pin the chart version, and review the changes before you upgrade.
+>   release, including minor ones.
+> - Pin the chart version. Read the release notes and review the changes
+>   when upgrading.
 > - Test it in a non-production cluster before you rely on it.
 >
-> Please report bugs and feedback as GitHub issues.
+> Report bugs and feedback as GitHub issues.
 
 This repository contains a standalone Helm chart for running a Buildkite
 runner stack on Kubernetes. One chart release can serve several Buildkite
