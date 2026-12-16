@@ -147,11 +147,19 @@ start_agent() {
 	agent_name="${POD_NAME}-$(random_suffix)"
 	clean_job_state "$agent_name" || return 1
 
+	# Each agentEnvSecret key is a file. Read them for every agent so a changed
+	# Secret reaches the next one. They come first in docker run, so the
+	# variables this script sets win.
+	set --
+	for file in /etc/buildkite-agent-env/*; do
+		[ -f "$file" ] || continue
+		set -- "$@" --env "${file##*/}=$(cat "$file")"
+	done
+
 	# With step images, each agent runs jobs through the step-image script,
 	# which the Docker daemon's container has at the same path.
-	set --
 	if [ -n "${STEP_IMAGE_SCRIPT:-}" ]; then
-		set -- --volume "${STEP_IMAGE_SCRIPT%/*}:${STEP_IMAGE_SCRIPT%/*}:ro" \
+		set -- "$@" --volume "${STEP_IMAGE_SCRIPT%/*}:${STEP_IMAGE_SCRIPT%/*}:ro" \
 			--env "BUILDKITE_BOOTSTRAP_SCRIPT_PATH=/bin/sh $STEP_IMAGE_SCRIPT" \
 			--env BUILDKITE_JOB_CONTEXT_DIR=/buildkite/job-context \
 			--env DEFAULT_STEP_IMAGE
@@ -186,6 +194,7 @@ start_agent() {
 	# workspace with the agent, so jobs whose plugins mount the agent binary
 	# (mount-buildkite-agent) find a copy there first on PATH.
 	docker run --detach --pull never \
+		"$@" \
 		--stop-signal SIGTERM \
 		--name "$agent_container" \
 		--hostname "$POD_NAME" \
@@ -204,7 +213,6 @@ start_agent() {
 		--env BUILDKITE_PLUGINS_PATH=/buildkite/plugins \
 		--env BUILDKITE_SOCKETS_PATH=/buildkite/sockets \
 		--env DOCKER_HOST=unix:///var/run/docker.sock \
-		"$@" \
 		"$image" -c 'mkdir -p /buildkite/bin &&
 			cp "$1" /buildkite/bin/buildkite-agent &&
 			export PATH="/buildkite/bin:$PATH" &&

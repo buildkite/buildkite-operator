@@ -1119,6 +1119,29 @@ assert_fails "additional properties 'replicas' not allowed" \
 	--set runnerPools.linux.replicas=3 \
 	--set-string agentToken.value="${TOKEN}"
 
+# agentEnvSecret reaches the agent container directly, or each supervised
+# agent through a mounted Secret, and nothing is added without it.
+agent_env=$(render --set-string agentToken.value="${TOKEN}" \
+	--set-string defaults.agentEnvSecret=agent-env \
+	--set-string runnerPools.docker.queue=docker \
+	--set runnerPools.docker.maxReplicas=1 \
+	--set-string runnerPools.docker.runtime=dind \
+	--set runnerPools.docker.ephemeralAgent=true)
+linux_agent_env=$(document "${agent_env}" Deployment test-linux)
+assert_contains "${linux_agent_env}" $'envFrom:\n            - secretRef:\n                name: "agent-env"'
+docker_agent_env=$(document "${agent_env}" Deployment test-docker)
+assert_contains "${docker_agent_env}" $'- name: agent-env\n              mountPath: /etc/buildkite-agent-env\n              readOnly: true'
+assert_contains "${docker_agent_env}" $'- name: agent-env\n          secret:\n            secretName: "agent-env"'
+if [[ "${docker_agent_env}" == *envFrom:* || "${direct}" == *agent-env* ]]; then
+	echo "agentEnvSecret rendered where it does not apply" >&2
+	exit 1
+fi
+assert_fails "at '/runnerPools/linux/agentEnvSecret': 'Agent_Env' does not match pattern" \
+	--set-string runnerPools.linux.queue=linux \
+	--set runnerPools.linux.maxReplicas=1 \
+	--set-string runnerPools.linux.agentEnvSecret=Agent_Env \
+	--set-string agentToken.value="${TOKEN}"
+
 "${HELM}" lint "${CHART_DIR}" \
 	--set keda.validateInstallation=false \
 	--set-string runnerPools.linux.queue=linux \
