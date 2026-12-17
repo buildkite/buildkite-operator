@@ -74,6 +74,12 @@ defaults:
     maxUnavailable: 0
     maxSurge: 1
 
+  # Node labels runner Pods require, and node taints they tolerate. Use them
+  # to keep a pool on dedicated nodes, such as dind runners. kata and sysbox
+  # pools also keep their runtime label and toleration.
+  nodeSelector: {}
+  tolerations: []
+
   # Separate so you can override only the tag, such as
   # --set defaults.image.tag=4.2.0. Needs /bin/sh, except for persistent
   # standard agents.

@@ -92,23 +92,24 @@ spec:
       {{- end }}
       {{- if eq $r.runtime "kata" }}
       runtimeClassName: kata-qemu-runtime-rs
-      nodeSelector:
-        experiments.buildkite.com/runtime: kata
-      tolerations:
-        - key: experiments.buildkite.com/runtime
-          operator: Equal
-          value: kata
-          effect: NoSchedule
       {{- else if eq $r.runtime "sysbox" }}
       runtimeClassName: sysbox-runc
       hostUsers: false
+      {{- end }}
+      {{- $nodeSelector := $r.nodeSelector }}
+      {{- $tolerations := $r.tolerations }}
+      {{- if has $r.runtime (list "kata" "sysbox") }}
+      {{- /* Their nodes carry this label and taint, whatever else the pool selects. */}}
+      {{- $nodeSelector = merge (dict "experiments.buildkite.com/runtime" $r.runtime) $nodeSelector }}
+      {{- $tolerations = prepend $tolerations (dict "key" "experiments.buildkite.com/runtime" "operator" "Equal" "value" $r.runtime "effect" "NoSchedule") }}
+      {{- end }}
+      {{- with $nodeSelector }}
       nodeSelector:
-        experiments.buildkite.com/runtime: sysbox
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $tolerations }}
       tolerations:
-        - key: experiments.buildkite.com/runtime
-          operator: Equal
-          value: sysbox
-          effect: NoSchedule
+        {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- if $docker }}
       initContainers:
