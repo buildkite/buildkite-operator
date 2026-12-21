@@ -1,7 +1,8 @@
 # A three-replica OCI Accelerator fleet with DNS-seeded peering and an existing
 # CA Secret, with remote metrics and Datadog discovery annotations. Each replica
-# keeps an ephemeral cache, and the dind runner pool uses the same accelerator
-# Service as a single-instance release. Run
+# keeps an ephemeral cache backed by a MinIO bucket with static keys, and the
+# dind runner pool uses the same accelerator Service as a single-instance
+# release. Run
 # `make helm-examples` after changing this file or the chart to update
 # rendered.yaml and NOTES.txt.
 agentToken:
@@ -17,6 +18,11 @@ ociAccelerator:
   replicas: 3
   peering:
     enabled: true
+  objectStorage:
+    url: s3://ci-image-cache?endpoint=minio.internal.example:9000
+    region: us-east-1
+    existingSecret:
+      name: oci-accelerator-s3
   metrics:
     remote: true
   networkPolicy:

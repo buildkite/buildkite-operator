@@ -622,6 +622,39 @@ fi
 [[ "$(dockerd wget -q -O - "http://${ACCEL_NAME}:5128/ca.crt")" == "${generated_ca}" ]]
 [[ "$(ca_secret_cert)" == "${generated_ca}" ]]
 
+# Per-node accelerators replace the StatefulSet with a DaemonSet behind the same
+# Service, without restarting runner Pods. The bucket's endpoint doesn't
+# resolve, so pulls fall back to the registry after trying S3, which shows the
+# accelerator accepted the chart's object storage settings.
+"${KUBECTL[@]}" create secret generic s3-keys -n "${ACCEL_NAMESPACE}" \
+	--from-literal=AWS_ACCESS_KEY_ID=not-a-real-key --from-literal=AWS_SECRET_ACCESS_KEY=not-a-real-secret
+"${HELM_CLUSTER[@]}" upgrade "${ACCEL_RELEASE}" "${CHART_DIR}" --namespace "${ACCEL_NAMESPACE}" --reuse-values \
+	--set ociAccelerator.perNode=true --set ociAccelerator.networkPolicy.enabled=false \
+	--set-string 'ociAccelerator.objectStorage.url=s3://cache?endpoint=s3.invalid' \
+	--set-string ociAccelerator.objectStorage.region=us-east-1 \
+	--set-string ociAccelerator.objectStorage.existingSecret.name=s3-keys >/dev/null
+"${KUBECTL[@]}" rollout status daemonset/"${ACCEL_NAME}" -n "${ACCEL_NAMESPACE}" --timeout=3m
+[[ -z "$("${KUBECTL[@]}" get statefulsets -n "${ACCEL_NAMESPACE}" -o name)" \
+	&& -z "$("${KUBECTL[@]}" get service "${ACCEL_NAME}-peers" -n "${ACCEL_NAMESPACE}" --ignore-not-found -o name)" ]] || {
+	echo "perNode left StatefulSet resources behind" >&2
+	exit 1
+}
+[[ "$("${KUBECTL[@]}" get service "${ACCEL_NAME}" -n "${ACCEL_NAMESPACE}" -o jsonpath='{.spec.trafficDistribution}')" == "PreferSameNode" ]]
+"${KUBECTL[@]}" get pod "${dockerd_pod}" -n "${ACCEL_NAMESPACE}" >/dev/null
+"${KUBECTL[@]}" wait --for=jsonpath='{.subsets[0].addresses[0].targetRef.kind}'=Pod \
+	endpoints/"${ACCEL_NAME}" -n "${ACCEL_NAMESPACE}" --timeout=1m
+dockerd docker image rm "${image}" >/dev/null
+dockerd docker pull -q "${image}"
+dockerd docker image rm "${image}" >/dev/null
+dockerd docker pull -q "${image}"
+accelerator_logs=$("${KUBECTL[@]}" logs daemonset/"${ACCEL_NAME}" -n "${ACCEL_NAMESPACE}" -c oci-accelerator)
+if ! grep '"registry":"registry-1.docker.io"' <<<"${accelerator_logs}" | grep '"s3":"unavailable"' >/dev/null \
+	|| ! grep '"registry":"registry-1.docker.io"' <<<"${accelerator_logs}" | grep '"cache":"hit"' >/dev/null; then
+	echo "The per-node accelerator did not try S3 and then serve the second pull from its cache" >&2
+	echo "${accelerator_logs}" >&2
+	exit 1
+fi
+
 "${HELM_CLUSTER[@]}" uninstall "${ACCEL_RELEASE}" --namespace "${ACCEL_NAMESPACE}" --wait --timeout 2m
 for _ in $(seq 1 60); do
 	proxy=$(proxy_pod)

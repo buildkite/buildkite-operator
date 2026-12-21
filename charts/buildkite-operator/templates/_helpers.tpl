@@ -156,6 +156,18 @@ ConfigMap holding only the CA certificate, which runner Pods mount.
 {{- printf "%s-ca-hook" (include "buildkite-operator.ociAcceleratorName" .) }}
 {{- end }}
 
+{{/*
+The accelerator Pods' ServiceAccount, or empty for the namespace's default.
+*/}}
+{{- define "buildkite-operator.ociAcceleratorServiceAccountName" -}}
+{{- $sa := .Values.ociAccelerator.serviceAccount }}
+{{- if $sa.create }}
+{{- $sa.name | default (include "buildkite-operator.ociAcceleratorName" .) }}
+{{- else }}
+{{- $sa.name }}
+{{- end }}
+{{- end }}
+
 {{- define "buildkite-operator.ociAcceleratorProxyURL" -}}
 {{- printf "http://%s.%s.svc:5128" (include "buildkite-operator.ociAcceleratorName" .) .Release.Namespace }}
 {{- end }}

@@ -541,7 +541,7 @@ if [[ "${accel_proxy}" == *"topologyKey: topology.kubernetes.io/zone"$'\n'"     
 	echo "The accelerator spread across zones with a topology spread constraint" >&2
 	exit 1
 fi
-assert_contains "${accel_proxy}" 'image: "buildkite/oci-accelerator:v0.5.0@sha256:c671b75f349cf625fdd7555c632f17782d6b98ed7c21bc5fa8bdcf6426ab0578"'
+assert_contains "${accel_proxy}" 'image: "buildkite/oci-accelerator:v0.6.0@sha256:b41ca119eb508f33e7adbf17564d9cd9a98a888a3883b6b369362d0f7182248f"'
 assert_contains "${accel_proxy}" 'value: "registry-1.docker.io,ghcr.io,public.ecr.aws"'
 assert_contains "${accel_proxy}" $'OCI_ACCELERATOR_CACHE_MAX_FILLS\n              value: "32"'
 assert_contains "${accel_proxy}" $'- name: cache\n          emptyDir:\n            sizeLimit: 20Gi'
@@ -656,6 +656,53 @@ if [[ "${independent}" == *"OCI_ACCELERATOR_PEER_"* || "${independent_headless}"
 	echo "Peering was enabled for independent replicas" >&2
 	exit 1
 fi
+# Per-node accelerators replace the StatefulSet with a DaemonSet behind the same
+# Service, which prefers the runner's node, so runner Pods are unchanged.
+per_node=$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=sysbox --set ociAccelerator.perNode=true \
+	--set ociAccelerator.replicas=3)
+per_node_proxy=$(document "${per_node}" DaemonSet test-buildkite-operator-oci-accelerator)
+assert_contains "${per_node_proxy}" $'OCI_ACCELERATOR_LISTEN\n              value: 0.0.0.0:5128'
+assert_contains "$(document "${per_node}" Service test-buildkite-operator-oci-accelerator)" 'trafficDistribution: PreferSameNode'
+[[ "$(document "$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=sysbox)" Deployment test-linux)" == \
+	"$(document "${per_node}" Deployment test-linux)" ]] || { echo "perNode changed runner Pods" >&2; exit 1; }
+if [[ $(count_kind "${per_node}" StatefulSet) -ne 0 || -n "$(document "${per_node}" Service test-buildkite-operator-oci-accelerator-peers)" \
+	|| "${per_node_proxy}" == *"replicas:"* || "${per_node_proxy}" == *"topologySpreadConstraints"* || "${per_node_proxy}" == *"podAntiAffinity"* ]]; then
+	echo "perNode rendered StatefulSet resources or replica spreading" >&2
+	exit 1
+fi
+
+# Object storage passes the bucket, region and optional static keys to the
+# accelerator in either mode, and the ServiceAccount carries IAM bindings.
+[[ "${accel_proxy}" != *"OCI_ACCELERATOR_S3_URL"* && "${accel_proxy}" != *"AWS_"* && "${accel_proxy}" != *"serviceAccountName"* \
+	&& -z "$(document "${accel}" ServiceAccount test-buildkite-operator-oci-accelerator)" ]] || { echo "Object storage or a ServiceAccount rendered by default" >&2; exit 1; }
+s3=$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=sysbox \
+	--set-string 'ociAccelerator.objectStorage.url=s3://cache/oci?endpoint=minio.internal:9000' \
+	--set-string ociAccelerator.objectStorage.region=auto \
+	--set-string ociAccelerator.objectStorage.existingSecret.name=s3-keys \
+	--set-string ociAccelerator.objectStorage.existingSecret.accessKeyIdKey=id)
+s3_proxy=$(document "${s3}" StatefulSet test-buildkite-operator-oci-accelerator)
+assert_contains "${s3_proxy}" $'OCI_ACCELERATOR_S3_URL\n              value: "s3://cache/oci?endpoint=minio.internal:9000"'
+assert_contains "${s3_proxy}" $'AWS_REGION\n              value: "auto"'
+assert_contains "${s3_proxy}" $'AWS_ACCESS_KEY_ID\n              valueFrom:\n                secretKeyRef:\n                  name: "s3-keys"\n                  key: "id"'
+assert_contains "${s3_proxy}" $'AWS_SECRET_ACCESS_KEY\n              valueFrom:\n                secretKeyRef:\n                  name: "s3-keys"\n                  key: "AWS_SECRET_ACCESS_KEY"'
+irsa=$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=sysbox --set ociAccelerator.perNode=true \
+	--set-string ociAccelerator.objectStorage.url=s3://cache --set ociAccelerator.serviceAccount.create=true \
+	--set-string 'ociAccelerator.serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::1:role/cache')
+irsa_proxy=$(document "${irsa}" DaemonSet test-buildkite-operator-oci-accelerator)
+assert_contains "${irsa_proxy}" $'OCI_ACCELERATOR_S3_URL\n              value: "s3://cache"'
+assert_contains "${irsa_proxy}" $'serviceAccountName: test-buildkite-operator-oci-accelerator\n'
+assert_contains "${irsa_proxy}" 'automountServiceAccountToken: false'
+irsa_account=$(document "${irsa}" ServiceAccount test-buildkite-operator-oci-accelerator)
+assert_contains "${irsa_account}" 'eks.amazonaws.com/role-arn: arn:aws:iam::1:role/cache'
+assert_contains "${irsa_account}" 'automountServiceAccountToken: false'
+if [[ "${irsa_proxy}" == *"AWS_"* ]]; then
+	echo "Ambient AWS credentials rendered a region or static keys" >&2
+	exit 1
+fi
+assert_contains "$(document "$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=sysbox \
+	--set-string ociAccelerator.serviceAccount.name=existing-sa)" StatefulSet test-buildkite-operator-oci-accelerator)" \
+	'serviceAccountName: existing-sa'
+assert_fails "'/ociAccelerator/objectStorage/url': '/b' does not match pattern" "${accel_args[@]}" --set-string ociAccelerator.objectStorage.url=/b
 assert_fails "'/ociAccelerator/replicas': minimum:" "${accel_args[@]}" --set ociAccelerator.replicas=0
 assert_fails "'/ociAccelerator/replicas': maximum:" "${accel_args[@]}" --set ociAccelerator.replicas=1025
 accel_dind=$(document "$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=dind)" Deployment test-linux)
@@ -721,7 +768,7 @@ fi
 ca_create=$(document "${generated}" Job test-buildkite-operator-oci-accelerator-ca-create)
 assert_contains "${ca_create}" "helm.sh/hook: pre-install,pre-upgrade"
 assert_contains "${ca_create}" "oci-accelerator init-ca --dir /work/state/ca"
-assert_contains "${ca_create}" 'image: "buildkite/oci-accelerator:v0.5.0@sha256:c671b75f349cf625fdd7555c632f17782d6b98ed7c21bc5fa8bdcf6426ab0578"'
+assert_contains "${ca_create}" 'image: "buildkite/oci-accelerator:v0.6.0@sha256:b41ca119eb508f33e7adbf17564d9cd9a98a888a3883b6b369362d0f7182248f"'
 assert_contains "${ca_create}" $'SECRET_NAME\n              value: "'"${generated_secret}"'"'
 ca_delete=$(document "${generated}" Job test-buildkite-operator-oci-accelerator-ca-delete)
 assert_contains "${ca_delete}" "helm.sh/hook: post-delete"
@@ -759,6 +806,15 @@ assert_fails "ociAccelerator.extraEnv.OCI_ACCELERATOR_PEER_LISTEN is managed by 
 assert_fails "does not match pattern" \
 	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1 \
 	"${accel_args[@]}" --set ociAccelerator.registries='{https://ghcr.io}'
+assert_fails "ociAccelerator.extraEnv.OCI_ACCELERATOR_S3_URL is managed by the chart" \
+	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1 --set-string runnerPools.linux.runtime=kata \
+	"${accel_args[@]}" --set-string ociAccelerator.extraEnv.OCI_ACCELERATOR_S3_URL=s3://cache
+assert_fails "ociAccelerator.perNode requires Kubernetes 1.34 or later" \
+	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1 --set-string runnerPools.linux.runtime=kata \
+	"${accel_args[@]}" --set ociAccelerator.perNode=true --kube-version 1.33.5
+assert_fails "ociAccelerator.peering.enabled is incompatible with ociAccelerator.perNode" \
+	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1 --set-string runnerPools.linux.runtime=kata \
+	"${accel_args[@]}" --set ociAccelerator.perNode=true --set ociAccelerator.peering.enabled=true
 assert_fails "ociAccelerator.replicas must be at most 32 with ociAccelerator.peering.enabled, got 33" \
 	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1 --set-string runnerPools.linux.runtime=kata \
 	"${accel_args[@]}" --set ociAccelerator.replicas=33 --set ociAccelerator.peering.enabled=true
@@ -1041,7 +1097,17 @@ accel_notes=$(notes -f "${values_dir}/base.yaml" --set ociAccelerator.enabled=tr
 assert_contains "${accel_notes}" "Docker daemons for linux-kata pull through OCI Accelerator"
 assert_contains "${accel_notes}" "kubectl logs statefulset/test-buildkite-operator-oci-accelerator"
 assert_contains "${accel_notes}" "use at least two replicas for availability during updates"
-assert_contains "${accel_notes}" "Peering is disabled"
+assert_contains "${accel_notes}" "Peering and object storage are disabled"
+per_node_notes=$(notes -f "${values_dir}/base.yaml" --set ociAccelerator.enabled=true --set ociAccelerator.perNode=true \
+	--set-string ociAccelerator.objectStorage.url=s3://cache)
+assert_contains "${per_node_notes}" "kubectl logs daemonset/test-buildkite-operator-oci-accelerator"
+assert_contains "${per_node_notes}" "Each runner uses the accelerator on its node"
+assert_contains "${per_node_notes}" "share cached content through s3://cache"
+assert_contains "${per_node_notes}" "restart the accelerator DaemonSet"
+if [[ "${per_node_notes}" == *"Accelerator replicas"* ]]; then
+	echo "NOTES described replicas for per-node accelerators" >&2
+	exit 1
+fi
 peer_notes=$(notes -f "${values_dir}/base.yaml" --set ociAccelerator.enabled=true \
 	--set ociAccelerator.peering.enabled=true --set ociAccelerator.replicas=3)
 assert_contains "${peer_notes}" "kubectl logs statefulset/test-buildkite-operator-oci-accelerator"

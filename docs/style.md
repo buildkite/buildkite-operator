@@ -15,7 +15,7 @@ How to write and organize the chart's documentation.
   steps, move them to an appendix and leave a one-line summary with a link.
 - Link to upstream projects' docs (KEDA, OCI Accelerator, Kata, Sysbox)
   instead of repeating them. Pin links to the version the chart deploys, for
-  example `blob/v0.5.0/docs/...`, and update them when the image changes.
+  example `blob/v0.6.0/docs/...`, and update them when the image changes.
 
 ## Writing style
 
