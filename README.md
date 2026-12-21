@@ -415,6 +415,16 @@ defaults:
 Before you enable it, check the runtime image requirements and Docker daemon
 changes in [Agent runtime image](docs/appendices.md#agent-runtime-image).
 
+### Agent hooks
+
+For ephemeral `dind`, `kata` and `sysbox` agents, set `docker.hooksConfigMap`
+to the name of a ConfigMap in the release namespace. Name each key after the
+hook it runs, such as `environment` to configure Git before plugins clone.
+
+The chart mounts the files read-only at `/opt/agent-hooks` in both the agent
+and step images and sets `BUILDKITE_HOOKS_PATH` to that directory. Every job
+in the pool can read these files, so keep secrets out of the ConfigMap.
+
 ## Autoscaling
 
 KEDA polls Buildkite's Agent Metrics API and sizes each runner pool between
@@ -726,6 +736,7 @@ resources while their agents drain jobs, beyond the `maxSurge` budget.
 | `docker.stepImages` | (default `true`) Run steps that set `image:` in that image. See [Step images](#step-images). |
 | `docker.defaultStepImage` | (default none) Image for steps without `image:`. See [Step images](#step-images). |
 | `docker.agentRuntimeImage` | (default none) Separate runtime image for ephemeral agents. See [Agent runtime image](#agent-runtime-image). |
+| `docker.hooksConfigMap` | (default none) ConfigMap of executable [agent hooks](#agent-hooks) for ephemeral Docker runners. |
 
 The data and workspace volume sizes, plus 16Mi for Docker client configuration,
 must fit within `docker.resources.limits.ephemeral-storage` when set. Leave

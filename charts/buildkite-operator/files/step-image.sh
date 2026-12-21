@@ -73,6 +73,11 @@ for name in $names; do
 done
 unset IFS
 
+# Only the chart's hooks path is also a mount in the Docker daemon.
+if [ "${BUILDKITE_HOOKS_PATH:-}" = /opt/agent-hooks ]; then
+	set -- "$@" --volume /opt/agent-hooks:/opt/agent-hooks:ro
+fi
+
 if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
 	set -- "$@" --cpu-period 100000 \
 		--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))"

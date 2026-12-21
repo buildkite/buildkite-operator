@@ -157,6 +157,10 @@ start_agent() {
 			--env DEFAULT_STEP_IMAGE
 	fi
 
+	if [ -n "${BUILDKITE_HOOKS_PATH:-}" ]; then
+		set -- "$@" --volume "$BUILDKITE_HOOKS_PATH:$BUILDKITE_HOOKS_PATH:ro" --env BUILDKITE_HOOKS_PATH
+	fi
+
 	if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
 		set -- "$@" --cpu-period 100000 \
 			--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))" \

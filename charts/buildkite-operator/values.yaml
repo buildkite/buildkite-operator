@@ -132,6 +132,10 @@ defaults:
     # the README's "Agent runtime image".
     agentRuntimeImage: ""
 
+    # Existing ConfigMap of executable agent hooks for ephemeral dind, kata
+    # and sysbox agents. Also mounted in step images.
+    hooksConfigMap: ""
+
 # Each runner pool serves one Buildkite queue. Each is a KEDA-autoscaled
 # Deployment named <release>-<name>, with Pods labelled
 # buildkite.com/runner-pool=<name>. Set queue and maxReplicas. Everything else

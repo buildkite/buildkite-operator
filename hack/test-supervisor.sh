@@ -66,6 +66,7 @@ docker run --detach --privileged --name "${ID}-dockerd" \
 	"${DIND_IMAGE}" dockerd --host=unix:///var/run/docker.sock "${docker_args[@]}" >/dev/null
 wait_for "Docker daemon" inner info
 docker exec "${ID}-dockerd" sh -c "echo '{\"auths\":{}}' >${DOCKER_CONFIG_DIR}/config.json"
+docker exec "${ID}-dockerd" sh -ec 'mkdir /opt/agent-hooks && touch /opt/agent-hooks/environment'
 
 # The stand-in agent checks the supervisor's arguments, records which agent
 # ran the job, and exits once the test releases it. Like the real agent, it
@@ -97,6 +98,8 @@ fi
 	{ echo "Agent did not inherit the default command image" >&2; exit 68; }
 [ "$RUNNER_CPU_LIMIT_MILLICORES" = 1500 ] ||
 	{ echo "Agent did not receive the step-image CPU limit" >&2; exit 72; }
+[ -f "$BUILDKITE_HOOKS_PATH/environment" ] && ! touch "$BUILDKITE_HOOKS_PATH/write-test" 2>/dev/null ||
+	{ echo "Agent hooks missing or writable" >&2; exit 73; }
 touch "$DOCKER_CONFIG/seen-$BUILDKITE_AGENT_NAME"
 mkdir -p /buildkite/builds
 touch "/buildkite/builds/$BUILDKITE_AGENT_NAME"
@@ -150,6 +153,7 @@ start_supervisor() {
 		--env RUNNER_CPU_LIMIT_MILLICORES=1500 \
 		--env TERMINATION_GRACE_PERIOD_SECONDS=20 \
 		--env "STEP_IMAGE_SCRIPT=${STEP_IMAGE_SCRIPT}" \
+		--env BUILDKITE_HOOKS_PATH=/opt/agent-hooks \
 		--env DEFAULT_STEP_IMAGE=test-step:default \
 		"${CLI_IMAGE}" /bin/sh -c 'export PATH="$DOCKER_CONFIG/bin:$PATH"; exec /bin/sh /opt/supervisor/supervisor.sh' >/dev/null
 }

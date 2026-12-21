@@ -184,12 +184,14 @@ logs=$(mktemp -d)
 trap 'cleanup; rm -rf "${logs}"' EXIT
 
 # Starts a job in the background, in its own process group as the agent runs
-# it, recording its PID and exit status in the agent container. A fourth
-# argument sets an extra variable.
+# it, recording its PID and exit status in the agent container. Additional
+# arguments set extra variables.
 start_job() {
 	local id="$1" image="$2" command="$3"
-	inner exec --detach "${job_env[@]}" --env "BUILDKITE_JOB_ID=${id}" --env "BUILDKITE_IMAGE=${image}" \
-		--env "${4:-DELAY_DOCKER=}" \
+	shift 3
+	local env=("${job_env[@]}")
+	for var in "$@"; do env+=(--env "$var"); done
+	inner exec --detach "${env[@]}" --env "BUILDKITE_JOB_ID=${id}" --env "BUILDKITE_IMAGE=${image}" \
 		--env "BUILDKITE_COMMAND=${command}" "${ID}-agent" bash -c \
 		'set -m; /bin/sh "$1" >"/tmp/$2.log" 2>&1 & echo $! >"/tmp/$2.pid"; wait $!; echo $? >"/tmp/$2.status"' \
 		bash "${SCRIPT_PATH}" "${id}"
@@ -205,8 +207,14 @@ step_containers() { inner ps --all --quiet --filter "label=buildkite.com/job-id=
 
 # With an explicit image, one bootstrap checks out plugins and the repository
 # and keeps post-checkout environment changes and cwd through the command.
+docker exec -i "${ID}-dockerd" sh -ec 'mkdir /opt/agent-hooks && cat >/opt/agent-hooks/environment && chmod +x /opt/agent-hooks/environment' <<'EOF'
+#!/bin/sh
+export GLOBAL_HOOK_IMAGE=$(hostname)
+EOF
 start_job image "${STEP_IMAGE}" 'set -x
 test -e /whole-job-image
+test "$GLOBAL_HOOK_IMAGE" = "$(hostname)"
+if touch "$BUILDKITE_HOOKS_PATH/write-test" 2>/dev/null; then exit 1; fi
 test "$(docker inspect --format "{{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}" "buildkite-step-$BUILDKITE_JOB_ID")" = "0 0"
 test "$CHECKOUT_ADDED" = from-checkout
 test "$CHECKOUT_CHANGED" = after
@@ -218,7 +226,7 @@ test "${PWD##*/}" = command-dir
 test "$(cat checked-out.txt)" = checked-out
 buildkite-agent --version
 buildkite-agent env get BUILDKITE_JOB_ID >/buildkite/job-api-image
-touch /buildkite/command-image' "DEFAULT_STEP_IMAGE=${AGENT_IMAGE}"
+touch /buildkite/command-image' "DEFAULT_STEP_IMAGE=${AGENT_IMAGE}" 'BUILDKITE_HOOKS_PATH=/opt/agent-hooks'
 status=$(finish_job image)
 [[ "${status}" == 0 ]] || fail "Image job exited with status ${status}" "${logs}/image.log"
 grep -q '^~~~ Running in step-image-test:job$' "${logs}/image.log" || fail "Image job did not run in its image" "${logs}/image.log"

@@ -348,6 +348,16 @@ assert_fails 'agentRuntimeImage requires ephemeralAgent' "${runtime_args[@]}" --
 assert_fails 'agentRuntimeImage requires ephemeralAgent' "${runtime_args[@]}" --set-string runnerPools.linux.runtime=dind --set runnerPools.linux.ephemeralAgent=false
 assert_fails 'agentRuntimeImage' --set defaults.docker.agentRuntimeImage=42
 
+hook_args=(--set-string agentToken.value="${TOKEN}" --set runnerPools.linux.ephemeralAgent=true \
+	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=4 \
+	--set-string runnerPools.linux.docker.hooksConfigMap=checkout-hooks)
+hooks=$(document "$(render "${hook_args[@]}" --set runnerPools.linux.runtime=dind)" Deployment test-linux)
+assert_contains "$hooks" $'- name: BUILDKITE_HOOKS_PATH\n              value: /opt/agent-hooks'
+assert_contains "$hooks" $'- name: agent-hooks\n              mountPath: /opt/agent-hooks\n              readOnly: true'
+assert_contains "$hooks" $'name: "checkout-hooks"\n            defaultMode: 0555'
+assert_fails 'hooksConfigMap requires ephemeralAgent' "${hook_args[@]}" --set runnerPools.linux.runtime=standard
+assert_fails 'hooksConfigMap requires ephemeralAgent' "${hook_args[@]}" --set runnerPools.linux.runtime=dind --set runnerPools.linux.ephemeralAgent=false
+
 # Standard ephemeral agents restart in a loop inside the agent container, which
 # keeps the agent's own resources.
 ephemeral_standard=$(render --set-string agentToken.value="${TOKEN}" --set runnerPools.linux.ephemeralAgent=true \
