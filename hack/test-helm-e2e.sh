@@ -94,6 +94,7 @@ agent_dir=$(mktemp -d)
 cat >"${agent_dir}/buildkite-agent" <<'AGENT'
 #!/bin/sh
 [ "$*" = "start --disconnect-after-job" ] || { echo "unexpected arguments: $*" >&2; exit 64; }
+"$BUILDKITE_HOOKS_PATH/agent-startup" || exit 1
 mkdir -p /tmp/www/agent "$BUILDKITE_BUILD_PATH"
 echo ok >/tmp/www/agent/1
 echo '{"aggregate_status":"idle"}' >/tmp/www/status.json
@@ -111,10 +112,15 @@ fi
 kill "$httpd_pid"
 wait "$httpd_pid" || true
 AGENT
+cat >"${agent_dir}/agent-startup" <<'HOOK'
+#!/bin/sh
+echo "$BUILDKITE_AGENT_NAME" >>/tmp/started-agents
+HOOK
 
 "${KUBECTL[@]}" create namespace "${NAMESPACE}"
 "${KUBECTL[@]}" create namespace "${SECOND_NAMESPACE}"
 "${KUBECTL[@]}" create configmap stand-in-agent -n "${NAMESPACE}" --from-file="${agent_dir}/buildkite-agent"
+"${KUBECTL[@]}" create configmap agent-hooks -n "${NAMESPACE}" --from-file="${agent_dir}/agent-startup"
 if output=$(install_runner_chart "${RELEASE}" "${NAMESPACE}" e2e 2>&1); then
 	echo "Expected installation without KEDA to fail" >&2
 	exit 1
@@ -145,6 +151,7 @@ install_runner_chart "${RELEASE}" "${NAMESPACE}" e2e e2e-other e2e-ephemeral e2e
 	--set-string runnerPools.e2e-dind.docker.resources.requests.memory=256Mi \
 	--set-string runnerPools.e2e-dind.docker.resources.requests.ephemeral-storage=1Gi \
 	--set runnerPools.e2e-ephemeral.ephemeralAgent=true \
+	--set-string runnerPools.e2e-ephemeral.hooksConfigMap=agent-hooks \
 	--set-string runnerPools.e2e-ephemeral.image.repository=busybox \
 	--set-string runnerPools.e2e-ephemeral.image.tag=1.37 \
 	--set runnerPools.e2e-ephemeral.terminationGracePeriodSeconds=30
@@ -308,6 +315,10 @@ done
 [[ "${second}" == "${ephemeral_pod#pod/}"-???? ]] || {
 	echo "Workspace was not reset for a new agent: ${second}" >&2
 	"${KUBECTL[@]}" logs "${ephemeral_pod}" -n "${NAMESPACE}" -c agent >&2 || true
+	exit 1
+}
+[[ "$(in_agent cat /tmp/started-agents)" == "${first}"$'\n'"${second}" ]] || {
+	echo "Both ephemeral agents must be able to execute the startup hook" >&2
 	exit 1
 }
 in_agent sh -c 'test -d "$BUILDKITE_PLUGINS_PATH/$2/cached-plugin/.git" &&

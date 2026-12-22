@@ -2,7 +2,8 @@
 # and ephemeral agents, scale to zero, tokens from existing Secrets, image pull
 # caching through two independent OCI Accelerator replicas, which one pool
 # opts out of, and step images, which another opts out of, and a composed
-# agent runtime. Two Docker pools share a queue with proportional scaling.
+# agent runtime. All pools share agent hooks from an existing ConfigMap.
+# Two Docker pools share a queue with proportional scaling.
 # Run `make helm-examples` after changing this file or the chart to update
 # rendered.yaml and NOTES.txt.
 agentToken:
@@ -16,6 +17,9 @@ metricsToken:
 ociAccelerator:
   enabled: true
   replicas: 2
+
+defaults:
+  hooksConfigMap: agent-hooks
 
 runnerPools:
   linux:

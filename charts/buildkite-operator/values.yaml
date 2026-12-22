@@ -39,6 +39,10 @@ defaults:
   # "Ephemeral agents".
   ephemeralAgent: false
 
+  # Existing ConfigMap of executable agent hooks in the release namespace.
+  # Set to "" on a pool to disable inherited hooks. See "Agent hooks".
+  hooksConfigMap: ""
+
   minReplicas: 1
   pollingInterval: 10
 

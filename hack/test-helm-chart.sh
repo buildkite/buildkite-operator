@@ -348,6 +348,37 @@ assert_fails 'agentRuntimeImage requires ephemeralAgent' "${runtime_args[@]}" --
 assert_fails 'agentRuntimeImage requires ephemeralAgent' "${runtime_args[@]}" --set-string runnerPools.linux.runtime=dind --set runnerPools.linux.ephemeralAgent=false
 assert_fails 'agentRuntimeImage' --set defaults.docker.agentRuntimeImage=42
 
+# The daemon needs the files for nested agents and step images. Persistent
+# Docker agents also need their own mount for jobs without an image.
+hook_args=(--set-string agentToken.value="${TOKEN}" --set-string defaults.hooksConfigMap=shared-hooks)
+for runtime in standard dind kata sysbox; do
+	for ephemeral_agent in false true; do
+		hooks=$(document "$(render "${hook_args[@]}" --set-string runnerPools.linux.runtime="${runtime}" \
+			--set runnerPools.linux.ephemeralAgent="${ephemeral_agent}")" Deployment test-linux)
+		assert_contains "$hooks" $'- name: BUILDKITE_HOOKS_PATH\n              value: /opt/agent-hooks'
+		assert_contains "$hooks" $'- name: agent-hooks\n              mountPath: /opt/agent-hooks\n              readOnly: true'
+		assert_contains "$hooks" $'name: "shared-hooks"\n            defaultMode: 0555'
+		expected=agent
+		if [[ "$runtime" != standard ]]; then
+			expected=dockerd
+			if [[ "$ephemeral_agent" == false ]]; then expected+=$'\nagent'; fi
+		fi
+		mounts=$(awk '/^        - name:/ { container = $3 } /mountPath: \/opt\/agent-hooks/ { print container }' <<<"$hooks")
+		[[ "$mounts" == "$expected" ]] || {
+			echo "Unexpected hook mounts for $runtime ephemeralAgent=$ephemeral_agent: $mounts" >&2
+			exit 1
+		}
+	done
+done
+overridden=$(render "${hook_args[@]}" --set-string runnerPools.linux.hooksConfigMap=custom-hooks)
+assert_contains "$overridden" 'name: "custom-hooks"'
+cleared=$(render "${hook_args[@]}" --set-string runnerPools.linux.hooksConfigMap=)
+if [[ "$cleared$direct" == *'agent-hooks'* || "$cleared$direct" == *'BUILDKITE_HOOKS_PATH'* ]]; then
+	echo "A pool without hooks received a hook directory" >&2
+	exit 1
+fi
+assert_fails 'hooksConfigMap' --set defaults.hooksConfigMap=42
+
 # Standard ephemeral agents restart in a loop inside the agent container, which
 # keeps the agent's own resources.
 ephemeral_standard=$(render --set-string agentToken.value="${TOKEN}" --set runnerPools.linux.ephemeralAgent=true \

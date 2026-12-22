@@ -187,6 +187,11 @@ spec:
             - name: workspace
               mountPath: /buildkite
             {{- if or $supervised $stepImages }}
+            {{- if $r.hooksConfigMap }}
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
+            {{- end }}
             {{- /* Containers the daemon runs bind-mount this: ephemeral agents and
             step image containers. */}}
             - name: docker-config
@@ -217,6 +222,10 @@ spec:
             {{- with $r.docker.agentRuntimeImage }}
             - name: AGENT_RUNTIME_IMAGE
               value: {{ . | quote }}
+            {{- end }}
+            {{- if $r.hooksConfigMap }}
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
             {{- end }}
             - name: BUILDKITE_AGENT_TOKEN
               valueFrom:
@@ -320,6 +329,10 @@ spec:
             # The agent cannot check out plugins without a plugins path.
             - name: BUILDKITE_PLUGINS_PATH
               value: /buildkite/plugins
+            {{- if $r.hooksConfigMap }}
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
+            {{- end }}
             {{- if $docker }}
             # Puts the Job API socket under /buildkite, where job containers see it.
             - name: BUILDKITE_SOCKETS_PATH
@@ -365,8 +378,13 @@ spec:
             privileged: false
           resources:
             {{- toYaml $r.resources | nindent 12 }}
-          {{- if or $docker $agentLoop }}
+          {{- if or $docker $agentLoop $r.hooksConfigMap }}
           volumeMounts:
+            {{- if $r.hooksConfigMap }}
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
+            {{- end }}
             {{- if $docker }}
             - name: dockerd-run
               mountPath: /var/run
@@ -423,6 +441,12 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        {{- with $r.hooksConfigMap }}
+        - name: agent-hooks
+          configMap:
+            name: {{ . | quote }}
+            defaultMode: 0555
+        {{- end }}
         {{- if $docker }}
         # The daemon's images and containers, discarded with the Pod.
         - name: dockerd-data

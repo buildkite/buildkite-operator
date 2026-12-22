@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   podSelector:
@@ -40,7 +40,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 automountServiceAccountToken: false
 
 ---
@@ -54,7 +54,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 data:
   deletion_cost.py: |-
     """Prefer removing idle agents during scale-in (best effort, not a drain).
@@ -159,7 +159,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 data:
   ephemeral-agent.sh: |-
     #!/bin/sh
@@ -412,6 +412,10 @@ data:
     			--env DEFAULT_STEP_IMAGE
     	fi
     
+    	if [ -n "${BUILDKITE_HOOKS_PATH:-}" ]; then
+    		set -- "$@" --volume "$BUILDKITE_HOOKS_PATH:$BUILDKITE_HOOKS_PATH:ro" --env BUILDKITE_HOOKS_PATH
+    	fi
+    
     	if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
     		set -- "$@" --cpu-period 100000 \
     			--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))" \
@@ -519,7 +523,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 data:
   step-image.sh: |-
     #!/bin/sh
@@ -597,6 +601,11 @@ data:
     done
     unset IFS
     
+    # Only the chart's hooks path is also a mount in the Docker daemon.
+    if [ "${BUILDKITE_HOOKS_PATH:-}" = /opt/agent-hooks ]; then
+    	set -- "$@" --volume /opt/agent-hooks:/opt/agent-hooks:ro
+    fi
+    
     if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
     	set -- "$@" --cpu-period 100000 \
     		--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))"
@@ -638,7 +647,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -655,7 +664,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -676,7 +685,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   type: ClusterIP
@@ -705,7 +714,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   clusterIP: None
@@ -732,7 +741,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "docker"
 spec:
@@ -753,7 +762,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.29.0
+        helm.sh/chart: buildkite-operator-chart-0.30.0
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "docker"
       annotations:
@@ -761,7 +770,7 @@ spec:
         controller.kubernetes.io/pod-deletion-cost: "100"
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
         checksum/deletion-cost: d934da1013c51e1f0566d497e55f022b8670b9d85b56dc473a2096d77f28bf2e
-        checksum/step-image: 9923493a9d0ee25acaa4580f88cc1c4c81fc2f1d99c1f8edd93c4099c48c68a1
+        checksum/step-image: c9204ce42db95fd502329c7d2204a3853c9e9c7fcd512e9be345c62d6f21970a
     spec:
       serviceAccountName: buildkite-buildkite-operator-deletion-cost
       automountServiceAccountToken: false
@@ -812,6 +821,9 @@ spec:
               mountPath: /var/run
             - name: workspace
               mountPath: /buildkite
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: docker-config
               mountPath: /etc/buildkite-agent/docker
             - name: oci-accelerator-ca
@@ -856,6 +868,8 @@ spec:
             # The agent cannot check out plugins without a plugins path.
             - name: BUILDKITE_PLUGINS_PATH
               value: /buildkite/plugins
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
             # Puts the Job API socket under /buildkite, where job containers see it.
             - name: BUILDKITE_SOCKETS_PATH
               value: /buildkite/sockets
@@ -896,6 +910,9 @@ spec:
           resources:
             {}
           volumeMounts:
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: dockerd-run
               mountPath: /var/run
             - name: workspace
@@ -946,6 +963,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # The daemon's images and containers, discarded with the Pod.
         - name: dockerd-data
           emptyDir:
@@ -999,7 +1020,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "docker-builds"
 spec:
@@ -1020,7 +1041,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.29.0
+        helm.sh/chart: buildkite-operator-chart-0.30.0
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "docker-builds"
       annotations:
@@ -1130,6 +1151,8 @@ spec:
             # The agent cannot check out plugins without a plugins path.
             - name: BUILDKITE_PLUGINS_PATH
               value: /buildkite/plugins
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
             # Puts the Job API socket under /buildkite, where job containers see it.
             - name: BUILDKITE_SOCKETS_PATH
               value: /buildkite/sockets
@@ -1160,6 +1183,9 @@ spec:
           resources:
             {}
           volumeMounts:
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: dockerd-run
               mountPath: /var/run
             - name: workspace
@@ -1207,6 +1233,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # The daemon's images and containers, discarded with the Pod.
         - name: dockerd-data
           emptyDir:
@@ -1256,7 +1286,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "linux"
 spec:
@@ -1277,7 +1307,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.29.0
+        helm.sh/chart: buildkite-operator-chart-0.30.0
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "linux"
       annotations:
@@ -1324,6 +1354,8 @@ spec:
             # The agent cannot check out plugins without a plugins path.
             - name: BUILDKITE_PLUGINS_PATH
               value: /buildkite/plugins
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
           ports:
             - name: health
               containerPort: 8080
@@ -1338,6 +1370,9 @@ spec:
           resources:
             {}
           volumeMounts:
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: ephemeral-agent-scripts
               mountPath: /opt/ephemeral-agent
               readOnly: true
@@ -1382,6 +1417,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # Scripts that run ephemeral agents.
         - name: ephemeral-agent-scripts
           configMap:
@@ -1414,7 +1453,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "untrusted"
 spec:
@@ -1435,7 +1474,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.29.0
+        helm.sh/chart: buildkite-operator-chart-0.30.0
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "untrusted"
       annotations:
@@ -1443,8 +1482,8 @@ spec:
         controller.kubernetes.io/pod-deletion-cost: "100"
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
         checksum/deletion-cost: d934da1013c51e1f0566d497e55f022b8670b9d85b56dc473a2096d77f28bf2e
-        checksum/supervisor: e463e26b9f2426fc0b3fa54842fdd54a5af98bac299d107a84115d2ac1adfd87
-        checksum/step-image: 9923493a9d0ee25acaa4580f88cc1c4c81fc2f1d99c1f8edd93c4099c48c68a1
+        checksum/supervisor: f316b1ea30bcdfa285fda7adcf80e253adb1b59f368f09a0de7b4fcb41a5504c
+        checksum/step-image: c9204ce42db95fd502329c7d2204a3853c9e9c7fcd512e9be345c62d6f21970a
     spec:
       serviceAccountName: buildkite-buildkite-operator-deletion-cost
       automountServiceAccountToken: false
@@ -1500,6 +1539,9 @@ spec:
               mountPath: /var/run
             - name: workspace
               mountPath: /buildkite
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: docker-config
               mountPath: /etc/buildkite-agent/docker
             # The supervisor bind-mounts this into each agent container.
@@ -1517,6 +1559,8 @@ spec:
               value: "buildkite/agent:4"
             - name: AGENT_RUNTIME_IMAGE
               value: "buildkite/agent-base:ubuntu-noble-hosted-toolchains"
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
             - name: BUILDKITE_AGENT_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -1616,6 +1660,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # The daemon's images and containers, discarded with the Pod.
         - name: dockerd-data
           emptyDir:
@@ -1669,7 +1717,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   replicas: 2
@@ -1686,7 +1734,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.29.0
+        helm.sh/chart: buildkite-operator-chart-0.30.0
         app.kubernetes.io/component: oci-accelerator
     spec:
       automountServiceAccountToken: false
@@ -1845,7 +1893,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     buildkite.com/runner-pool: "docker"
 spec:
   scaleTargetRef:
@@ -1907,7 +1955,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     buildkite.com/runner-pool: "docker-builds"
 spec:
   scaleTargetRef:
@@ -1969,7 +2017,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     buildkite.com/runner-pool: "linux"
 spec:
   scaleTargetRef:
@@ -2031,7 +2079,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     buildkite.com/runner-pool: "untrusted"
 spec:
   scaleTargetRef:
@@ -2093,7 +2141,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 spec:
   secretTargetRef:
     - parameter: apiKey
@@ -2116,7 +2164,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -2163,7 +2211,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
 spec:
   policyName: buildkite-buildkite-buildkite-operator-deletion-cost
   validationActions: [Deny]
@@ -2178,7 +2226,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2197,7 +2245,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2357,7 +2405,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2390,7 +2438,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2416,7 +2464,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
@@ -2544,7 +2592,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.29.0
+    helm.sh/chart: buildkite-operator-chart-0.30.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: post-delete

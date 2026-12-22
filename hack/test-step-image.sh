@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercises the step-image bootstrap script against a real Docker daemon. As in
-# a Docker runner Pod, the daemon and the real agent image share only
-# /var/run, /buildkite and the Docker client configuration. Jobs check out a
+# a Docker runner Pod, the daemon and the real agent image share /var/run,
+# /buildkite, agent hooks and the Docker client configuration. Jobs check out a
 # local repository and plugin, so no Buildkite token or API is needed.
 
 set -euo pipefail
@@ -18,6 +18,7 @@ rendered=$("${HELM}" template test "${CHART_DIR}" \
 	--set-string runnerPools.test.queue=test \
 	--set runnerPools.test.maxReplicas=1 \
 	--set-string runnerPools.test.runtime=dind \
+	--set-string runnerPools.test.hooksConfigMap=agent-hooks \
 	--set-string agentToken.value=unused)
 image_for() { grep -A1 -- "- name: $1\$" <<<"${rendered}" | sed -n 's/^ *image: "\(.*\)"$/\1/p'; }
 DIND_IMAGE=$(image_for dockerd)
@@ -64,6 +65,15 @@ docker run --detach --privileged --name "${ID}-dockerd" \
 	"${DIND_IMAGE}" dockerd --host=unix:///var/run/docker.sock >/dev/null
 wait_for "Docker daemon" inner info
 
+# Each hook passes its result to the next phase in the same container.
+docker exec "${ID}-dockerd" sh -ec '
+	mkdir /opt/agent-hooks
+	cd /opt/agent-hooks
+	printf "#!/bin/sh\nexport HOOK_HOST=\$(hostname)\n" >environment
+	printf "#!/bin/sh\nexport CHECKOUT_HOST=\$HOOK_HOST\n" >pre-checkout
+	printf "#!/bin/sh\nexport COMMAND_HOST=\$CHECKOUT_HOST\n" >pre-command
+	chmod +x environment pre-checkout pre-command'
+
 # The agent container copies its binary into the workspace, as the chart's
 # agents do, and holds the repository and plugin the jobs check out.
 runtime=${TEST_AGENT_RUNTIME_IMAGE:-${AGENT_IMAGE}}
@@ -77,6 +87,7 @@ fi
 inner run --detach --name "${ID}-agent" --hostname runner-pod \
 	--volume /var/run/docker.sock:/var/run/docker.sock --volume /buildkite:/buildkite \
 	--volume "${DOCKER_CONFIG_DIR}:${DOCKER_CONFIG_DIR}" \
+	--volume /opt/agent-hooks:/opt/agent-hooks:ro --env BUILDKITE_HOOKS_PATH=/opt/agent-hooks \
 	--volume "${SCRIPT_PATH}:${SCRIPT_PATH}:ro" "${mounts[@]}" \
 	--entrypoint /bin/sh "${runtime}" \
 	-c 'mkdir -p /buildkite/bin && cp "$1" /buildkite/bin/buildkite-agent && exec sleep infinity' agent "${binary}" >/dev/null
@@ -207,6 +218,8 @@ step_containers() { inner ps --all --quiet --filter "label=buildkite.com/job-id=
 # and keeps post-checkout environment changes and cwd through the command.
 start_job image "${STEP_IMAGE}" 'set -x
 test -e /whole-job-image
+test "$COMMAND_HOST" = "$(hostname)"
+if touch "$BUILDKITE_HOOKS_PATH/write-test" 2>/dev/null; then exit 1; fi
 test "$(docker inspect --format "{{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}" "buildkite-step-$BUILDKITE_JOB_ID")" = "0 0"
 test "$CHECKOUT_ADDED" = from-checkout
 test "$CHECKOUT_CHANGED" = after
@@ -271,6 +284,7 @@ in_agent test -e /buildkite/command-default || fail "Default-image command did n
 
 # Without an image, the whole job runs in the agent as before.
 start_job plain "" 'test "$(hostname)" = runner-pod
+test "$COMMAND_HOST" = runner-pod
 touch /buildkite/command-plain'
 status=$(finish_job plain)
 [[ "${status}" == 0 ]] || fail "Job without an image exited with status ${status}" "${logs}/plain.log"
