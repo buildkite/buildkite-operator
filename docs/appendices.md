@@ -93,7 +93,7 @@ Shared by all pools in a release:
   See [Registry credentials](#registry-credentials).
 
 With OCI Accelerator enabled and used by a pool, the accelerator's
-StatefulSet, Services, NetworkPolicy and CA objects. See
+StatefulSet or DaemonSet, Services, NetworkPolicy and CA objects. See
 [OCI Accelerator resources and peering](#oci-accelerator-resources-and-peering)
 and [OCI Accelerator CA](#oci-accelerator-ca).
 
@@ -355,10 +355,11 @@ See [Registry credentials](../README.md#registry-credentials).
 With `ociAccelerator.enabled`, the chart installs:
 
 - A StatefulSet running `ociAccelerator.replicas` accelerator replicas
-  (default 1), and a ClusterIP Service that the Docker daemons use as their
-  HTTPS proxy.
-- A headless Service providing stable per-Pod DNS names for the StatefulSet,
-  also used for discovery when peering is enabled.
+  (default 1), or with `perNode` a DaemonSet, and a ClusterIP Service that
+  the Docker daemons use as their HTTPS proxy.
+- Without `perNode`, a headless Service providing stable per-Pod DNS names for
+  the StatefulSet, also used for discovery when peering is enabled.
+- With `serviceAccount.create`, a ServiceAccount for the accelerator Pods.
 - A NetworkPolicy allowing this release's runner Pods to reach the accelerator
   on port 5128 (`networkPolicy.enabled`). Enforcement requires a network plugin
   that supports NetworkPolicy.
@@ -429,7 +430,7 @@ cluster enforces their access. Collecting all metrics can increase custom
 metric costs.
 
 See OCI Accelerator's
-[metrics reference](https://github.com/buildkite/oci-accelerator/blob/v0.5.0/docs/metrics.md)
+[metrics reference](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/metrics.md)
 for metric names.
 
 #### Peering
@@ -477,12 +478,84 @@ The chart configures peer discovery for each accelerator replica. See
 
 Pass other `OCI_ACCELERATOR_*` settings through `ociAccelerator.extraEnv`. See
 OCI Accelerator's
-[cache storage](https://github.com/buildkite/oci-accelerator/blob/v0.5.0/docs/deployment.md#cache-storage) and
-[settings](https://github.com/buildkite/oci-accelerator/blob/v0.5.0/docs/settings.md) docs.
+[cache storage](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/deployment.md#cache-storage) and
+[settings](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/settings.md) docs.
 
 See OCI Accelerator's
-[peer discovery](https://github.com/buildkite/oci-accelerator/blob/v0.5.0/docs/deployment.md#peer-discovery)
+[peer discovery](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/deployment.md#peer-discovery)
 docs for how peering works and its limits.
+
+#### Per-node accelerators
+
+With `ociAccelerator.perNode`, a DaemonSet runs one accelerator on every node
+that `nodeSelector` and `tolerations` allow. See
+[Per-node accelerators](../README.md#per-node-accelerators).
+
+The accelerator Service sets `trafficDistribution` to `PreferSameNode`, and
+runner Pods use the same Service URL as with a StatefulSet:
+
+- A runner whose node has a ready accelerator uses only that one.
+- Otherwise it uses a ready accelerator in its zone, then any ready one, such
+  as while its own starts on a new node or restarts during an update.
+- `PreferSameNode` needs Kubernetes 1.34 or later, including kube-proxy. If
+  your network plugin replaces kube-proxy, check that it supports
+  `PreferSameNode`.
+
+Per-node accelerators differ from a StatefulSet in other ways:
+
+- Each Pod keeps its own `emptyDir` cache, so a new node or a replaced Pod
+  starts empty. [Object storage](#oci-accelerator-object-storage) lets it fill
+  from the bucket instead of the registries.
+- Updates replace one Pod at a time, and its node's runners use another node
+  until the new Pod is ready. In-flight pulls through the old Pod can fail.
+- Switching `perNode` on or off replaces the StatefulSet with a DaemonSet or
+  back, which empties every cache. Runner Pods don't restart.
+- Peering isn't available, because peer seeds are the StatefulSet's stable Pod
+  names and OCI Accelerator's peer address book holds at most 32 members.
+- Each node requests `cache.size` of `ephemeral-storage` and the accelerator's
+  `resources`, which node autoscalers count as DaemonSet overhead.
+
+#### OCI Accelerator object storage
+
+| Setting | Description |
+| --- | --- |
+| `ociAccelerator.objectStorage.url` | (default none) Bucket as `s3://bucket[/prefix][?endpoint=host[:port]]`. Setting it enables object storage. |
+| `ociAccelerator.objectStorage.region` | (default none) Set as `AWS_REGION`. |
+| `ociAccelerator.objectStorage.existingSecret.name` | (default none) Secret in the release namespace with static keys. Empty uses the standard AWS credential chain. |
+| `ociAccelerator.objectStorage.existingSecret.accessKeyIdKey` | (default `AWS_ACCESS_KEY_ID`) Secret key holding the access key ID. |
+| `ociAccelerator.objectStorage.existingSecret.secretAccessKeyKey` | (default `AWS_SECRET_ACCESS_KEY`) Secret key holding the secret access key. |
+| `ociAccelerator.serviceAccount.create` | (default `false`) Create a ServiceAccount for the accelerator Pods. |
+| `ociAccelerator.serviceAccount.name` | (default none) ServiceAccount name. With `create`, defaults to `<release>-buildkite-operator-oci-accelerator`. Without either, the Pods use the namespace's default ServiceAccount. |
+| `ociAccelerator.serviceAccount.annotations` | (default `{}`) Annotations on the created ServiceAccount, such as `eks.amazonaws.com/role-arn` for IRSA. |
+
+See [Object storage](../README.md#object-storage). For credentials and region:
+
+- On EKS, bind an IAM role with IRSA through `serviceAccount.annotations`, or
+  with an EKS Pod Identity association for the ServiceAccount's name. Both
+  inject their own token, so the chart still mounts no Kubernetes API token.
+- For MinIO, Ceph, Cloudflare R2 or Google Cloud Storage HMAC keys, set the
+  store's host as the URL's `endpoint` and its keys in `existingSecret`.
+- The accelerator fails to start unless a region resolves, and it never reads
+  one from instance metadata. R2 uses `auto`.
+- The store must present a certificate the accelerator image trusts. The chart
+  doesn't add a CA bundle for stores with a private CA.
+
+Give the accelerator's role `s3:GetObject` and `s3:PutObject` on the prefix and
+`s3:ListBucket` on the bucket. Without `s3:ListBucket`, every miss counts as
+unavailable and every upload fails. Listing covers the whole bucket, so use one
+dedicated to the cache. The accelerator never deletes objects, so add a
+lifecycle rule that expires them.
+
+Anyone who can read the bucket gets every cached layer, including layers of
+private images, and anyone who can write to it is trusted like an accelerator.
+Any registry that a release sharing the prefix caches can approve reads of any
+object under it, so share a prefix only between releases whose registries you
+trust. See OCI Accelerator's
+[object storage](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/deployment.md#object-storage),
+[bucket security](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/deployment.md#object-storage-bucket)
+and
+[how objects are named](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/how-it-works.md#objects-are-named-by-digest)
+docs.
 
 ### OCI Accelerator CA
 
@@ -508,7 +581,7 @@ By default the chart generates the CA with Helm hook Jobs:
 - Helm itself never renders or stores the private key.
 
 To rotate the CA, delete the Secret, run `helm upgrade`, then restart the
-accelerator StatefulSet and the runner Deployments.
+accelerator StatefulSet or DaemonSet and the runner Deployments.
 
 To manage the CA yourself instead, for example to keep it across reinstalls,
 create it once and store it in a Secret in the release namespace. This runs
@@ -516,7 +589,7 @@ create it once and store it in a Secret in the release namespace. This runs
 
 ```bash
 mkdir -m 0700 oci-accelerator-ca
-docker run --rm --entrypoint /bin/sh buildkite/oci-accelerator:v0.5.0 -ec \
+docker run --rm --entrypoint /bin/sh buildkite/oci-accelerator:v0.6.0 -ec \
   'mkdir -m 0700 /tmp/state; oci-accelerator init-ca --dir /tmp/state/ca >&2; tar -C /tmp/state/ca -cf - ca.crt ca.key' |
   tar -C oci-accelerator-ca -xf -
 kubectl create secret generic oci-accelerator-ca \
@@ -531,15 +604,15 @@ oci-accelerator-ca`. The chart never creates, changes or deletes a Secret you
 name. Its hook Job only reads it, before install and every upgrade, to copy the
 certificate into the runners' ConfigMap, so install and upgrade fail until the
 Secret exists. After replacing the Secret, run `helm upgrade` to copy the new
-certificate, then restart the accelerator StatefulSet and the runner
-Deployments.
+certificate, then restart the accelerator StatefulSet or DaemonSet and the
+runner Deployments.
 
 The Docker daemons trust OCI Accelerator's CA for every host, not only
 `registries`, because Docker doesn't read `/etc/docker/certs.d` for Docker Hub
 with the classic image store that `sysbox` uses. The accelerator's node holds
 the CA private key that every accelerated daemon trusts, including those of
 `kata` and `sysbox` pools running untrusted jobs. See OCI Accelerator's
-[security model](https://github.com/buildkite/oci-accelerator/blob/v0.5.0/docs/deployment.md#security-model).
+[security model](https://github.com/buildkite/oci-accelerator/blob/v0.6.0/docs/deployment.md#security-model).
 
 The CA's private key stays off runner Pods:
 
@@ -555,4 +628,4 @@ The CA's private key stays off runner Pods:
   accelerator Pod's image.
 
 Pods read the CA at startup, so after replacing it, restart the accelerator
-StatefulSet and the runner Deployments.
+StatefulSet or DaemonSet and the runner Deployments.

@@ -48,11 +48,41 @@
     },
     "ociAccelerator": {
       "type": "object",
-      "required": ["enabled", "replicas", "peering", "metrics", "podAnnotations", "registries", "noProxy", "ca", "cache", "extraEnv", "networkPolicy", "nodeSelector", "tolerations", "image", "resources"],
+      "required": ["enabled", "perNode", "replicas", "peering", "objectStorage", "serviceAccount", "metrics", "podAnnotations", "registries", "noProxy", "ca", "cache", "extraEnv", "networkPolicy", "nodeSelector", "tolerations", "image", "resources"],
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
+        "perNode": { "type": "boolean" },
         "replicas": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "objectStorage": {
+          "type": "object",
+          "required": ["url", "region", "existingSecret"],
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "pattern": "^(s3://.+)?$" },
+            "region": { "type": "string" },
+            "existingSecret": {
+              "type": "object",
+              "required": ["name", "accessKeyIdKey", "secretAccessKeyKey"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "accessKeyIdKey": { "type": "string", "minLength": 1 },
+                "secretAccessKeyKey": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "serviceAccount": {
+          "type": "object",
+          "required": ["create", "name", "annotations"],
+          "additionalProperties": false,
+          "properties": {
+            "create": { "type": "boolean" },
+            "name": { "type": "string" },
+            "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        },
         "peering": {
           "type": "object",
           "required": ["enabled"],

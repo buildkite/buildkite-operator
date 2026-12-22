@@ -1,0 +1,37 @@
+# One OCI Accelerator per sysbox runner node in a DaemonSet, sharing cached
+# content through an S3 bucket with credentials from an IRSA-annotated
+# ServiceAccount. Runners use the accelerator on their own node. Run
+# `make helm-examples` after changing this file or the chart to update
+# rendered.yaml and NOTES.txt.
+agentToken:
+  existingSecret:
+    name: buildkite-agent-token
+
+metricsToken:
+  existingSecret:
+    name: buildkite-metrics-token
+
+ociAccelerator:
+  enabled: true
+  perNode: true
+  objectStorage:
+    url: s3://ci-image-cache/oci-accelerator
+    region: us-east-1
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/oci-accelerator-cache
+  # The sysbox pool's nodes, as set up in the README's "Runtimes".
+  nodeSelector:
+    experiments.buildkite.com/runtime: sysbox
+  tolerations:
+    - key: experiments.buildkite.com/runtime
+      operator: Equal
+      value: sysbox
+      effect: NoSchedule
+
+runnerPools:
+  docker-builds:
+    queue: docker-builds
+    runtime: sysbox
+    maxReplicas: 8

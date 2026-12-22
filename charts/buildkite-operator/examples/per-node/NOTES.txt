@@ -1,0 +1,19 @@
+Buildkite runners are installed in buildkite. KEDA scales each runner pool from Buildkite queue metrics:
+
+  docker-builds: queue docker-builds, sysbox, persistent agents, 1-8 runners (Deployment buildkite-docker-builds)
+
+  kubectl get deployment,scaledobject -l app.kubernetes.io/instance=buildkite -n buildkite
+  kubectl get pods -l app.kubernetes.io/component=runner -L buildkite.com/runner-pool -n buildkite
+
+This chart does not install container runtimes: sysbox needs RuntimeClass sysbox-runc and nodes labelled and tainted experiments.buildkite.com/runtime=sysbox.
+If runner Pods don't start, check the ReplicaSet events for "RuntimeClass not found" and the Pods for FailedScheduling.
+
+Docker daemons for docker-builds pull through OCI Accelerator, caching registry-1.docker.io, ghcr.io, public.ecr.aws:
+
+  kubectl logs daemonset/buildkite-buildkite-operator-oci-accelerator -c oci-accelerator -n buildkite
+
+The accelerator runs on every node its nodeSelector and tolerations allow. Each runner uses the accelerator on its node, or another one while that one isn't ready. Each Pod has an ephemeral cache that starts empty when the Pod is replaced.
+
+Accelerator Pods share cached content through s3://ci-image-cache/oci-accelerator. Anyone who can read the bucket gets every cached layer, including private ones.
+
+The chart generated the accelerator's CA in Secret buildkite-buildkite-operator-oci-accelerator-ca, and runners trust its certificate in ConfigMap buildkite-buildkite-operator-oci-accelerator-ca-cert. Both are deleted on uninstall. To rotate the CA, delete the Secret and run helm upgrade, then restart the accelerator DaemonSet and those runner pools' Deployments.

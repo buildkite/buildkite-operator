@@ -9,10 +9,20 @@
 {{- fail (printf "ociAccelerator.noProxy must not include %s, which is in ociAccelerator.registries" $host) }}
 {{- end }}
 {{- end }}
-{{- $managed := list "OCI_ACCELERATOR_REGISTRIES" "OCI_ACCELERATOR_LISTEN" "OCI_ACCELERATOR_METRICS_LISTEN" "OCI_ACCELERATOR_METRICS_ALLOW_REMOTE" "OCI_ACCELERATOR_CA_DIR" "OCI_ACCELERATOR_CACHE_DIR" "OCI_ACCELERATOR_CACHE_MAX_BYTES" "OCI_ACCELERATOR_PEER_LISTEN" "OCI_ACCELERATOR_PEER_ADVERTISE" "OCI_ACCELERATOR_PEER_SEEDS" "OCI_ACCELERATOR_PEER_STATE_DIR" }}
+{{- $managed := list "OCI_ACCELERATOR_REGISTRIES" "OCI_ACCELERATOR_LISTEN" "OCI_ACCELERATOR_METRICS_LISTEN" "OCI_ACCELERATOR_METRICS_ALLOW_REMOTE" "OCI_ACCELERATOR_CA_DIR" "OCI_ACCELERATOR_CACHE_DIR" "OCI_ACCELERATOR_CACHE_MAX_BYTES" "OCI_ACCELERATOR_PEER_LISTEN" "OCI_ACCELERATOR_PEER_ADVERTISE" "OCI_ACCELERATOR_PEER_SEEDS" "OCI_ACCELERATOR_PEER_STATE_DIR" "OCI_ACCELERATOR_S3_URL" }}
 {{- range $name := keys $accelerator.extraEnv | sortAlpha }}
 {{- if has $name $managed }}
 {{- fail (printf "ociAccelerator.extraEnv.%s is managed by the chart" $name) }}
+{{- end }}
+{{- end }}
+{{- $perNode := $accelerator.perNode }}
+{{- if $perNode }}
+{{- /* Peer seeds are the StatefulSet's stable Pod DNS names. */}}
+{{- if $accelerator.peering.enabled }}
+{{- fail "ociAccelerator.peering.enabled is incompatible with ociAccelerator.perNode; use ociAccelerator.objectStorage to share cached content" }}
+{{- end }}
+{{- if not (semverCompare ">=1.34-0" .Capabilities.KubeVersion.Version) }}
+{{- fail (printf "ociAccelerator.perNode requires Kubernetes 1.34 or later for PreferSameNode traffic distribution, got %s" .Capabilities.KubeVersion.Version) }}
 {{- end }}
 {{- end }}
 {{- /* OCI Accelerator's peer address book holds at most 32 members. */}}
@@ -20,6 +30,23 @@
 {{- fail (printf "ociAccelerator.replicas must be at most 32 with ociAccelerator.peering.enabled, got %d" (int $accelerator.replicas)) }}
 {{- end }}
 {{- $name := include "buildkite-operator.ociAcceleratorName" . }}
+{{- $serviceAccount := include "buildkite-operator.ociAcceleratorServiceAccountName" . }}
+{{- if $accelerator.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $serviceAccount }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buildkite-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: oci-accelerator
+  {{- with $accelerator.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -30,10 +57,16 @@ metadata:
     app.kubernetes.io/component: oci-accelerator
 spec:
   type: ClusterIP
+  {{- if $perNode }}
+  # Sends each runner to the accelerator on its node, falling back to its zone
+  # and then any node while that one isn't ready.
+  trafficDistribution: PreferSameNode
+  {{- else }}
   # Keeps image bytes in the runner's zone when a replica there is ready.
   # Kubernetes 1.34 renamed PreferClose to PreferSameZone, and earlier
   # versions reject the new name.
   trafficDistribution: {{ ternary "PreferSameZone" "PreferClose" (semverCompare ">=1.34-0" .Capabilities.KubeVersion.Version) }}
+  {{- end }}
   selector:
     app.kubernetes.io/name: {{ include "buildkite-operator.name" . }}
     app.kubernetes.io/instance: {{ .Release.Name }}
@@ -43,6 +76,7 @@ spec:
       port: 5128
       targetPort: proxy
       protocol: TCP
+{{- if not $perNode }}
 ---
 apiVersion: v1
 kind: Service
@@ -71,9 +105,10 @@ spec:
       targetPort: peer
       protocol: TCP
     {{- end }}
+{{- end }}
 ---
 apiVersion: apps/v1
-kind: StatefulSet
+kind: {{ ternary "DaemonSet" "StatefulSet" $perNode }}
 metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
@@ -81,9 +116,11 @@ metadata:
     {{- include "buildkite-operator.labels" . | nindent 4 }}
     app.kubernetes.io/component: oci-accelerator
 spec:
+  {{- if not $perNode }}
   replicas: {{ $accelerator.replicas }}
   serviceName: {{ $name }}-peers
   podManagementPolicy: Parallel
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "buildkite-operator.name" . }}
@@ -100,7 +137,12 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      {{- with $serviceAccount }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      {{- /* IRSA and EKS Pod Identity project their own tokens for objectStorage. */}}
       automountServiceAccountToken: false
+      {{- if not $perNode }}
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
@@ -124,6 +166,7 @@ spec:
                     app.kubernetes.io/name: {{ include "buildkite-operator.name" . }}
                     app.kubernetes.io/instance: {{ .Release.Name }}
                     app.kubernetes.io/component: oci-accelerator
+      {{- end }}
       {{- with include "buildkite-operator.imagePullSecrets" . }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -217,6 +260,28 @@ spec:
               value: {{ join "," $seeds | quote }}
             - name: OCI_ACCELERATOR_PEER_STATE_DIR
               value: /run/oci-accelerator/private/peers
+            {{- end }}
+            {{- with $accelerator.objectStorage }}
+            {{- if .url }}
+            - name: OCI_ACCELERATOR_S3_URL
+              value: {{ .url | quote }}
+            {{- with .region }}
+            - name: AWS_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .existingSecret.name }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret.name | quote }}
+                  key: {{ .existingSecret.accessKeyIdKey | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret.name | quote }}
+                  key: {{ .existingSecret.secretAccessKeyKey | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- range $key := keys $accelerator.extraEnv | sortAlpha }}
             - name: {{ $key }}

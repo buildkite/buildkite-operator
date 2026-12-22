@@ -615,15 +615,17 @@ the chart generates the CA on first install and keeps it across upgrades, and
 runner Pods trust only its certificate. To rotate it or bring your own, see
 [OCI Accelerator CA](docs/appendices.md#oci-accelerator-ca).
 
-The chart runs `ociAccelerator.replicas` accelerator replicas (default 1) in a
-StatefulSet. Cache size and resource requests apply **per replica**:
+By default the chart runs `ociAccelerator.replicas` accelerator replicas
+(default 1) in a StatefulSet, or one on each node with
+[per-node accelerators](#per-node-accelerators). Cache size and resource
+requests apply **per replica**:
 
 - Use at least two replicas to keep the accelerator available during rolling
   updates and node replacement.
 - In-flight pulls through a terminating replica can still fail, even with
   several replicas.
-- Without [peering](#peering), each replica fills its cache from origin
-  independently.
+- Without [peering](#peering) or [object storage](#object-storage), each
+  replica fills its cache from origin independently.
 - The Service spreads connections, not image layers, so a long-lived
   connection keeps using the same replica.
 - Replicas prefer spreading across zones, and runners prefer a ready replica in
@@ -652,6 +654,67 @@ See
 [OCI Accelerator resources and peering](docs/appendices.md#oci-accelerator-resources-and-peering)
 for cache sizing and peering details.
 
+### Object storage
+
+To share cached content through an S3 or S3-compatible bucket, which outlives
+every accelerator Pod, set the bucket's URL and region:
+
+```yaml
+ociAccelerator:
+  enabled: true
+  objectStorage:
+    url: s3://ci-image-cache/oci-accelerator
+    region: us-east-1
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/oci-accelerator-cache
+```
+
+- On a miss, the accelerator reads from a peer, then the bucket, then the
+  registry, and uploads what it fetches from peers or the registry.
+- It works with or without peering, and with [per-node](#per-node-accelerators)
+  accelerators.
+- Credentials come from the standard AWS chain, such as IRSA or EKS Pod
+  Identity through `serviceAccount`, or static keys in
+  `objectStorage.existingSecret` for other stores.
+- Anyone who can read the bucket gets every cached layer, including layers of
+  private images, so restrict access to it as you would the CA's private key.
+
+See [OCI Accelerator object storage](docs/appendices.md#oci-accelerator-object-storage)
+for the settings, bucket permissions and other stores.
+
+### Per-node accelerators
+
+To run one accelerator on each runner node instead of a fixed number of
+replicas, set `perNode` and place it on your runner nodes:
+
+```yaml
+ociAccelerator:
+  enabled: true
+  perNode: true
+  nodeSelector:
+    experiments.buildkite.com/runtime: sysbox
+  tolerations:
+    - key: experiments.buildkite.com/runtime
+      operator: Equal
+      value: sysbox
+      effect: NoSchedule
+```
+
+- A DaemonSet replaces the StatefulSet, and `replicas` is ignored.
+- Each runner uses the accelerator on its own node. While that one isn't
+  ready, it uses one in its zone, then any node.
+- Without `nodeSelector`, the accelerator runs on every node, each requesting
+  `cache.size` of disk and its `resources`.
+- Requires Kubernetes 1.34 or later, and can't be combined with peering, so
+  use [object storage](#object-storage) to share cached content.
+- Keep `dind` runner nodes out of `nodeSelector`. See
+  [Trust and placement](#trust-and-placement).
+
+See [Per-node accelerators](docs/appendices.md#per-node-accelerators) for how
+routing and updates work.
+
 ### Metrics
 
 Set `ociAccelerator.metrics.remote: true` to expose the Prometheus endpoint
@@ -666,7 +729,9 @@ configuration and access restrictions.
 The Docker daemons trust OCI Accelerator's CA for every host, and the
 accelerator's node holds its private key. With `dind` pools, keep the
 accelerator off nodes `dind` runners can reach, using
-`ociAccelerator.nodeSelector` and `tolerations`. See
+`ociAccelerator.nodeSelector` and `tolerations`. This applies to
+[per-node](#per-node-accelerators) accelerators too, which then serve `dind`
+runners from other nodes. See
 [OCI Accelerator CA](docs/appendices.md#oci-accelerator-ca).
 
 ## Security

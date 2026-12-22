@@ -17,4 +17,6 @@ Accelerator replicas: 3. Each StatefulSet Pod has an ephemeral cache, and replac
 
 Peers use stable DNS seeds through the headless Service buildkite-buildkite-operator-oci-accelerator-peers. Pod replacement also loses peer identity.
 
+Accelerator Pods share cached content through s3://ci-image-cache?endpoint=minio.internal.example:9000. Anyone who can read the bucket gets every cached layer, including private ones.
+
 The accelerator uses the CA in Secret oci-accelerator-ca, and runners trust its certificate, copied to ConfigMap buildkite-buildkite-operator-oci-accelerator-ca-cert on every install and upgrade. Pods read both only at startup. After replacing the Secret, run helm upgrade, then restart the accelerator StatefulSet and those runner pools' Deployments.
