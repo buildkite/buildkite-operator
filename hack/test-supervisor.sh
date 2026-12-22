@@ -213,6 +213,9 @@ if inner system df --format '{{.Type}}: {{.Size}}' | grep -qx 'Build Cache: 0B';
 	exit 1
 fi
 
+# Read the full log. With pipefail, grep -q can make docker logs fail with SIGPIPE.
+supervisor_logged() { docker logs "${ID}-supervisor" 2>&1 | grep -F "$1" >/dev/null; }
+
 # Restart with a low threshold. Protected images alone exceed it, but pruning
 # must run only once and still allow the next agent to start.
 docker stop --time 30 "${ID}-supervisor" >/dev/null
@@ -220,7 +223,7 @@ docker rm "${ID}-supervisor" >/dev/null
 PRUNE_THRESHOLD_KIB=1 start_supervisor test-agent:1
 wait_for "agent after pruning" new_agent_running "${second}"
 second=$(agent_name)
-docker logs "${ID}-supervisor" 2>&1 | grep -q 'Warning: Docker data remains at or above the prune threshold'
+supervisor_logged 'Warning: Docker data remains at or above the prune threshold'
 for image in busybox:1.37 test-job:1 test-job-build:1 "${job_image}" "${untagged_image}"; do
 	if inner image inspect "${image}" >/dev/null 2>&1; then
 		echo "Previous job's image survived: ${image}" >&2
@@ -242,8 +245,7 @@ wait_for "second agent's Docker client configuration" docker exec "${ID}-dockerd
 
 # A failed prune must block the next agent until cleanup succeeds.
 docker exec "${ID}-dockerd" touch "${DOCKER_CONFIG_DIR}/fail-prune" "/buildkite/release-${second}"
-prune_failed() { docker logs "${ID}-supervisor" 2>&1 | grep -q 'Could not start agent; retrying'; }
-wait_for "prune failure" prune_failed
+wait_for "prune failure" supervisor_logged 'Could not start agent; retrying'
 if agent_running; then
 	echo "A replacement agent started despite pruning failing" >&2
 	exit 1
@@ -264,7 +266,7 @@ RUN rm /bin/du
 EOF
 start_supervisor test-agent:no-du
 wait_for "agent after measurement failure" new_agent_running "${second}"
-docker logs "${ID}-supervisor" 2>&1 | grep -q 'Could not measure Docker data usage; pruning caches'
+supervisor_logged 'Could not measure Docker data usage; pruning caches'
 if inner image inspect test-fallback:1 >/dev/null 2>&1; then
 	echo "Measurement failure did not prune cached images" >&2
 	exit 1
@@ -296,8 +298,7 @@ FROM test-agent:no-du
 RUN rm /bin/rm
 EOF
 start_supervisor test-agent:no-rm
-cleanup_failed() { docker logs "${ID}-supervisor" 2>&1 | grep -q 'Could not start agent; retrying'; }
-wait_for "workspace cleanup failure" cleanup_failed
+wait_for "workspace cleanup failure" supervisor_logged 'Could not start agent; retrying'
 if agent_running; then
 	echo "A replacement agent started despite workspace cleanup failing" >&2
 	exit 1
@@ -312,8 +313,7 @@ if [[ -n "${TEST_AGENT_RUNTIME_IMAGE:-}" ]]; then
 	inner pull --quiet busybox:1.37 >/dev/null
 	inner tag busybox:1.37 test-agent:missing
 	start_supervisor test-agent:missing
-	startup_failed() { docker logs "${ID}-supervisor" 2>&1 | grep -q 'Agent exited with status 1'; }
-	wait_for "missing source binary failure" startup_failed
+	wait_for "missing source binary failure" supervisor_logged 'Agent exited with status 1'
 	! agent_running
 	docker exec "${ID}-dockerd" test ! -e /buildkite/bin/buildkite-agent
 	docker stop --time 30 "${ID}-supervisor" >/dev/null
