@@ -39,6 +39,10 @@ defaults:
   # "Ephemeral agents".
   ephemeralAgent: false
 
+  # Existing ConfigMap of executable agent hooks in the release namespace.
+  # Set to "" on a pool to disable inherited hooks. See "Agent hooks".
+  hooksConfigMap: ""
+
   minReplicas: 1
   pollingInterval: 10
 
@@ -131,10 +135,6 @@ defaults:
     # Docker 29+, and the chart switches it to the containerd image store. See
     # the README's "Agent runtime image".
     agentRuntimeImage: ""
-
-    # Existing ConfigMap of executable agent hooks for ephemeral dind, kata
-    # and sysbox agents. Also mounted in step images.
-    hooksConfigMap: ""
 
 # Each runner pool serves one Buildkite queue. Each is a KEDA-autoscaled
 # Deployment named <release>-<name>, with Pods labelled

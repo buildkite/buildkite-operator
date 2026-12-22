@@ -821,6 +821,9 @@ spec:
               mountPath: /var/run
             - name: workspace
               mountPath: /buildkite
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: docker-config
               mountPath: /etc/buildkite-agent/docker
             - name: oci-accelerator-ca
@@ -865,6 +868,8 @@ spec:
             # The agent cannot check out plugins without a plugins path.
             - name: BUILDKITE_PLUGINS_PATH
               value: /buildkite/plugins
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
             # Puts the Job API socket under /buildkite, where job containers see it.
             - name: BUILDKITE_SOCKETS_PATH
               value: /buildkite/sockets
@@ -905,6 +910,9 @@ spec:
           resources:
             {}
           volumeMounts:
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: dockerd-run
               mountPath: /var/run
             - name: workspace
@@ -955,6 +963,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # The daemon's images and containers, discarded with the Pod.
         - name: dockerd-data
           emptyDir:
@@ -1139,6 +1151,8 @@ spec:
             # The agent cannot check out plugins without a plugins path.
             - name: BUILDKITE_PLUGINS_PATH
               value: /buildkite/plugins
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
             # Puts the Job API socket under /buildkite, where job containers see it.
             - name: BUILDKITE_SOCKETS_PATH
               value: /buildkite/sockets
@@ -1169,6 +1183,9 @@ spec:
           resources:
             {}
           volumeMounts:
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: dockerd-run
               mountPath: /var/run
             - name: workspace
@@ -1216,6 +1233,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # The daemon's images and containers, discarded with the Pod.
         - name: dockerd-data
           emptyDir:
@@ -1333,6 +1354,8 @@ spec:
             # The agent cannot check out plugins without a plugins path.
             - name: BUILDKITE_PLUGINS_PATH
               value: /buildkite/plugins
+            - name: BUILDKITE_HOOKS_PATH
+              value: /opt/agent-hooks
           ports:
             - name: health
               containerPort: 8080
@@ -1347,6 +1370,9 @@ spec:
           resources:
             {}
           volumeMounts:
+            - name: agent-hooks
+              mountPath: /opt/agent-hooks
+              readOnly: true
             - name: ephemeral-agent-scripts
               mountPath: /opt/ephemeral-agent
               readOnly: true
@@ -1391,6 +1417,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # Scripts that run ephemeral agents.
         - name: ephemeral-agent-scripts
           configMap:
@@ -1630,6 +1660,10 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
       volumes:
+        - name: agent-hooks
+          configMap:
+            name: "agent-hooks"
+            defaultMode: 0555
         # The daemon's images and containers, discarded with the Pod.
         - name: dockerd-data
           emptyDir:
@@ -1643,10 +1677,6 @@ spec:
         - name: workspace
           emptyDir:
             sizeLimit: 10Gi
-        - name: agent-hooks
-          configMap:
-            name: "agent-hooks"
-            defaultMode: 0555
         # Docker client config shared across jobs for the lifetime of the Pod.
         - name: docker-config
           emptyDir:

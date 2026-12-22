@@ -415,15 +415,26 @@ defaults:
 Before you enable it, check the runtime image requirements and Docker daemon
 changes in [Agent runtime image](docs/appendices.md#agent-runtime-image).
 
-### Agent hooks
+## Agent hooks
 
-For ephemeral `dind`, `kata` and `sysbox` agents, set `docker.hooksConfigMap`
-to the name of a ConfigMap in the release namespace. Name each key after the
-hook it runs, such as `environment` to configure Git before plugins clone.
+To run [agent hooks](https://buildkite.com/docs/agent/hooks) on any runtime,
+set `hooksConfigMap` to the name of a ConfigMap in the release namespace.
+To share hooks across pools, set it in `defaults`:
 
-The chart mounts the files read-only at `/opt/agent-hooks` in both the agent
-and step images and sets `BUILDKITE_HOOKS_PATH` to that directory. Every job
-in the pool can read these files, so keep secrets out of the ConfigMap.
+```yaml
+defaults:
+  hooksConfigMap: agent-hooks
+```
+
+- Set `hooksConfigMap` on a runner pool to use a different ConfigMap or set
+  it to `""` to disable inherited hooks.
+- Name each key after the hook it runs. For example, `agent-startup` runs
+  once per agent, while `environment` runs before each job clones plugins.
+
+The chart sets `BUILDKITE_HOOKS_PATH` to `/opt/agent-hooks`, replacing the
+agent image's default hooks path. It mounts the scripts read-only in the
+agent and step images. Every job in the pool can read the scripts, so keep
+secrets out of the ConfigMap.
 
 ## Autoscaling
 
@@ -688,6 +699,7 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `minReplicas` | (default `1`) Runners kept when the queue is idle. |
 | `runtime` | (default `standard`) `standard`, `dind`, `kata` or `sysbox`. See [Runtimes](#runtimes). |
 | `ephemeralAgent` | (default `false`) Replace the agent after every job, with a clean checkout. The Pod and its plugin cache persist. See [Ephemeral agents](#ephemeral-agents). |
+| `hooksConfigMap` | (default none) ConfigMap of executable [agent hooks](#agent-hooks). |
 | `terminationGracePeriodSeconds` | (default `3600`) Longest time an agent may take to drain its job. |
 | `rollingUpdate.maxUnavailable` | (default `0`) Maximum unavailable runner Pods during a rollout, as a nonnegative count or percentage string from `"0%"` to `"100%"`. |
 | `rollingUpdate.maxSurge` | (default `1`) Maximum extra non-terminating runner Pods above the desired replica count during a rollout, as a nonnegative count or percentage string. |
@@ -736,7 +748,6 @@ resources while their agents drain jobs, beyond the `maxSurge` budget.
 | `docker.stepImages` | (default `true`) Run steps that set `image:` in that image. See [Step images](#step-images). |
 | `docker.defaultStepImage` | (default none) Image for steps without `image:`. See [Step images](#step-images). |
 | `docker.agentRuntimeImage` | (default none) Separate runtime image for ephemeral agents. See [Agent runtime image](#agent-runtime-image). |
-| `docker.hooksConfigMap` | (default none) ConfigMap of executable [agent hooks](#agent-hooks) for ephemeral Docker runners. |
 
 The data and workspace volume sizes, plus 16Mi for Docker client configuration,
 must fit within `docker.resources.limits.ephemeral-storage` when set. Leave
