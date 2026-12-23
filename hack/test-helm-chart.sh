@@ -1095,6 +1095,13 @@ for job in create delete; do
 	assert_contains "$(document "${credentials}" Job "test-buildkite-operator-oci-accelerator-ca-${job}")" \
 		$'imagePullSecrets:\n        - name: "test-buildkite-operator-registry-credentials-hook"'
 done
+git_credentials=$(render "${credential_args[@]}" --set gitAccelerator.enabled=true)
+assert_contains "$(document "${git_credentials}" Secret test-buildkite-operator-registry-credentials-hook)" \
+	"helm.sh/hook: pre-install,pre-upgrade,post-delete"
+for job in create delete; do
+	assert_contains "$(document "${git_credentials}" Job "test-buildkite-operator-git-accelerator-${job}")" \
+		$'imagePullSecrets:\n        - name: "test-buildkite-operator-registry-credentials-hook"'
+done
 # Without hook Jobs, there is no hook copy.
 if [[ "$(render "${credential_args[@]}" --set-string runnerPools.linux.runtime=dind)" == *"registry-credentials-hook"* ]]; then
 	echo "Hook registry credentials Secret rendered without hook Jobs" >&2
