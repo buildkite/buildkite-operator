@@ -447,9 +447,10 @@ With `ociAccelerator.peering.enabled`:
   accelerator.
 - Switching peering on or off rolls the StatefulSet, without changing the
   Service runners use or the CA, so runner Pods need no restart.
-- The accelerator Pods' 40-second termination grace period covers the default
-  proxy and peer drains. Keep any `OCI_ACCELERATOR_SHUTDOWN_TIMEOUT` override
-  below 20 seconds, to leave time for cleanup.
+- The accelerator Pods' 50-second termination grace period covers a 10-second
+  delay while the Service stops routing to the Pod, then the default proxy and
+  peer drains. Keep any `OCI_ACCELERATOR_SHUTDOWN_TIMEOUT` override below 20
+  seconds, to leave time for cleanup.
 
 The chart configures peer discovery for each accelerator replica. See
 [Peering](../README.md#peering).
