@@ -86,6 +86,14 @@ defaults:
     tag: "4"
     pullPolicy: Always
 
+  # Node labels runner Pods require and taints they tolerate, such as those of
+  # a node group dedicated to runners. kata and sysbox pools add their
+  # runtime's label and toleration. A pool's nodeSelector merges with this one
+  # key by key, and its tolerations replace these. See the README's
+  # "Node placement".
+  nodeSelector: {}
+  tolerations: []
+
   # Agent container requests and limits. Ephemeral dind, kata and sysbox
   # agents run inside the Docker daemon and share docker.resources instead.
   resources: {}
@@ -248,8 +256,8 @@ deletionCost:
 ociAccelerator:
   enabled: false
 
-  # Run one accelerator on every node nodeSelector and tolerations allow, in a
-  # DaemonSet, instead of replicas in a StatefulSet. Runners use the
+  # Run one accelerator on each node the runner pools using it can run on, in
+  # a DaemonSet, instead of replicas in a StatefulSet. Runners use the
   # accelerator on their own node, or another one while it isn't ready.
   # Requires Kubernetes 1.34+ and is incompatible with peering, so use
   # objectStorage to share cached content. Cache size and resources are per
@@ -364,6 +372,10 @@ ociAccelerator:
     # is true. Empty grants no metrics ingress. Ignored when enabled is false.
     metricsFrom: []
 
+  # Where accelerator Pods run. With perNode, they also tolerate the taints of
+  # the runner pools using the accelerator and, unless you set nodeSelector,
+  # run only on nodes those pools' node selectors match. A pool with no node
+  # selector lets them run on every node. See the README's "Node placement".
   nodeSelector: {}
   tolerations: []
 
@@ -463,10 +475,10 @@ gitAccelerator:
   networkPolicy:
     enabled: true
 
-  # The chart adds tolerations for its kata and sysbox taints when those
-  # pools use the accelerator. When only kata and sysbox pools use it and
-  # nodeSelector is empty, it runs only on their runtime's nodes. Otherwise it
-  # runs on every node nodeSelector allows.
+  # Where accelerator Pods run. They also tolerate the taints of the runner
+  # pools using the accelerator and, unless you set nodeSelector, run only on
+  # nodes those pools' node selectors match. A pool with no node selector lets
+  # them run on every node. See the README's "Node placement".
   nodeSelector: {}
   tolerations: []
 
