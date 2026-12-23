@@ -66,6 +66,9 @@ docker run --detach --privileged --name "${ID}-dockerd" \
 wait_for "Docker daemon" inner info
 
 # Each hook passes its result to the next phase in the same container.
+# The daemon has Git Accelerator's certificate, as runner Pods mount it.
+docker exec "${ID}-dockerd" sh -ec 'mkdir -p /etc/buildkite-agent/git-accelerator
+	echo accelerator-cert >/etc/buildkite-agent/git-accelerator/ca.crt'
 docker exec "${ID}-dockerd" sh -ec '
 	mkdir /opt/agent-hooks
 	cd /opt/agent-hooks
@@ -242,6 +245,13 @@ in_agent test -e /buildkite/command-image || fail "Image job's command did not f
 [[ "$(in_agent cat /buildkite/post-checkout-image)" == image ]] || fail "Checkout hooks did not run in the image" "${logs}/image.log"
 [[ "$(in_agent cat /buildkite/pre-command-image)" == image ]] || fail "Command hooks did not run in the image" "${logs}/image.log"
 [[ -z "$(step_containers image)" ]] || fail "Image job left its container behind"
+
+# Step containers check out through Git Accelerator with its certificate,
+# which they can't change.
+start_job git-cert "${STEP_IMAGE}" 'test "$(cat "$GIT_ACCELERATOR_CERT_DIR/ca.crt")" = accelerator-cert
+if touch "$GIT_ACCELERATOR_CERT_DIR/write-test" 2>/dev/null; then exit 1; fi' GIT_ACCELERATOR_CERT_DIR=/etc/buildkite-agent/git-accelerator
+status=$(finish_job git-cert)
+[[ "${status}" == 0 ]] || fail "Image job did not get Git Accelerator's certificate read-only" "${logs}/git-cert.log"
 
 start_job cpu "${STEP_IMAGE}" 'test "$(docker inspect --format "{{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}" "buildkite-step-$BUILDKITE_JOB_ID")" = "150000 100000"' RUNNER_CPU_LIMIT_MILLICORES=1500
 status=$(finish_job cpu)

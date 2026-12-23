@@ -80,6 +80,35 @@ The chart generated the accelerator's CA in Secret {{ include "buildkite-operato
 ociAccelerator.enabled is true, but no dind, kata or sysbox runner pool uses it, so it was not installed.
 {{- end }}
 {{- end }}
+{{- if .Values.gitAccelerator.enabled }}
+{{- $gitAccelerated := list }}
+{{- range $entry := $entries }}
+{{- if include "buildkite-operator.usesGitAccelerator" (dict "root" $ "settings" $entry.settings) }}
+{{- $gitAccelerated = append $gitAccelerated $entry.name }}
+{{- end }}
+{{- end }}
+{{- if $gitAccelerated }}
+{{- $name := include "buildkite-operator.gitAcceleratorName" . }}
+
+{{ join ", " $gitAccelerated }} check out repositories on {{ join ", " .Values.gitAccelerator.hosts }} through Git Accelerator, which runs on every node its nodeSelector and tolerations allow. Agents need v4.18.0 or later, and Git 2.31 or later wherever checkouts run. Agents fall back to the Git host when the accelerator can't serve a checkout:
+
+  kubectl logs daemonset/{{ $name }} -n {{ .Release.Namespace }}
+{{- if .Values.gitAccelerator.objectStorage.url }}
+
+Accelerator Pods share seeds and mirror snapshots through {{ .Values.gitAccelerator.objectStorage.url }}. Anyone who can read the bucket can read every cached repository, and anyone who can write to it can change the code seeded checkouts build.
+{{- else }}
+
+Object storage is disabled, so each accelerator Pod fetches every repository from the Git host when it first serves it.
+{{- end }}
+
+The chart generated the accelerator's TLS certificate in Secret {{ include "buildkite-operator.gitAcceleratorTLSSecretName" . }}, and runners trust it through ConfigMap {{ include "buildkite-operator.gitAcceleratorCertName" . }}. To rotate it, delete the Secret, run helm upgrade, then restart the accelerator DaemonSet:
+
+  kubectl rollout restart daemonset/{{ $name }} -n {{ .Release.Namespace }}
+{{- else }}
+
+gitAccelerator.enabled is true, but no runner pool uses it, so it was not installed.
+{{- end }}
+{{- end }}
 {{- else }}
 No runner pools are configured, so no runners were installed. Add entries under runnerPools.
 {{- end }}

@@ -1,8 +1,9 @@
-# One OCI Accelerator per sysbox runner node in a DaemonSet, sharing cached
-# content through an S3 bucket with credentials from an IRSA-annotated
-# ServiceAccount. Runners use the accelerator on their own node. Run
-# `make helm-examples` after changing this file or the chart to update
-# rendered.yaml and NOTES.txt.
+# One OCI Accelerator and one Git Accelerator per sysbox runner node in
+# DaemonSets, each sharing cached content through an S3 bucket with
+# credentials from an IRSA-annotated ServiceAccount. The Git Accelerator
+# generates its signing key and tolerates the sysbox taint itself. Runners use
+# the accelerators on their own node. Run `make helm-examples` after changing
+# this file or the chart to update rendered.yaml and NOTES.txt.
 agentToken:
   existingSecret:
     name: buildkite-agent-token
@@ -29,6 +30,16 @@ ociAccelerator:
       operator: Equal
       value: sysbox
       effect: NoSchedule
+
+gitAccelerator:
+  enabled: true
+  objectStorage:
+    url: s3://ci-git-cache/git-accelerator
+    region: us-east-1
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/git-accelerator-cache
 
 runnerPools:
   docker-builds:

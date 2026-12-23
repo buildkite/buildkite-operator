@@ -734,6 +734,83 @@ accelerator off nodes `dind` runners can reach, using
 runners from other nodes. See
 [OCI Accelerator CA](docs/appendices.md#oci-accelerator-ca).
 
+## Git checkout caching
+
+Runner pools can check out through Git Accelerator, a Git cache that runs on
+each runner node:
+
+- Fresh checkouts start from a prebuilt pack of the repository's default
+  branch, called a CloneKit seed, and fetch only what it lacks.
+- Other fetches come from the accelerator's mirror of the repository, which it
+  refreshes from the Git host on every request.
+- Agents fall back to the Git host whenever the accelerator can't serve a
+  checkout, so a missing or failed accelerator only slows checkouts down.
+
+Enable Git Accelerator for github.com:
+
+```yaml
+gitAccelerator:
+  enabled: true
+```
+
+Every runner pool then uses it, with persistent or ephemeral agents and any
+runtime. Set `gitAccelerator: false` on a pool to check out directly.
+
+It has these requirements and limits:
+
+- Kubernetes 1.34 or later, so each runner uses the accelerator on its own
+  node.
+- Agent v4.18.0 or later, and Git 2.31 or later wherever checkouts run,
+  including [step images](#step-images).
+- Only HTTPS repository URLs on `gitAccelerator.hosts` use it, and SSH URLs
+  don't. With Buildkite-managed Git credentials, `git@github.com:` URLs do.
+- The hosts must be public. The accelerator can't reach Git hosts on private
+  networks or through a proxy.
+- Plugins, submodules and Git LFS don't use it.
+- A job that sets its own `GIT_CONFIG_COUNT` or `GIT_SSL_CAINFO` replaces the
+  chart's Git settings, so its checkout falls back to the Git host.
+
+The accelerator passes each checkout's credentials to the Git host, which must
+accept them before the accelerator serves cached data. Any credentials the
+host accepts for a repository can read everything cached for it, so keep pools
+whose credentials see different parts of a repository in separate releases.
+
+Each node's accelerator keeps mirrors and seeds on an `emptyDir` of
+`gitAccelerator.storage.size` (default `50Gi`), which empties when its Pod is
+replaced. Without object storage, each node fetches every repository whole
+from the Git host the first time it serves it.
+
+### Shared seeds
+
+To share seeds and mirror snapshots between nodes through an S3 or
+S3-compatible bucket, set its URL and region:
+
+```yaml
+gitAccelerator:
+  enabled: true
+  objectStorage:
+    url: s3://ci-git-cache/git-accelerator
+    region: us-east-1
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/git-accelerator-cache
+```
+
+- A node's accelerator serves seeds from the bucket before it has its own
+  mirror, and starts new mirrors from a snapshot.
+- Credentials come from the standard AWS chain, or static keys in
+  `objectStorage.existingSecret`.
+- Anyone who can read the bucket can read every cached repository.
+
+> [!WARNING]
+> Anyone who can write to the bucket can change the code that seeded checkouts
+> build, and every accelerator Pod holds credentials to write to it. A job that
+> escapes to its node, such as from a `dind` runner, can reach them.
+
+See [Git Accelerator](docs/appendices.md#git-accelerator) for the settings,
+bucket permissions, signing key and certificate.
+
 ## Security
 
 A summary of the chart's security boundaries:
@@ -749,6 +826,9 @@ A summary of the chart's security boundaries:
 - With OCI Accelerator, the Docker daemons trust its CA for every host, so keep
   the accelerator off nodes `dind` runners can reach. See
   [Trust and placement](#trust-and-placement).
+- With Git Accelerator's shared seeds, anyone who can write to the bucket,
+  including a job that escapes to its node, can change the code that seeded
+  checkouts build. See [Shared seeds](#shared-seeds).
 - Each runner Pod's deletion-cost sidecar holds a Kubernetes API token, which an
   admission policy limits. See
   [Deletion-cost admission policy](docs/appendices.md#deletion-cost-admission-policy).
@@ -776,6 +856,7 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `image` | (default `buildkite/agent:4`) Agent image. It needs `/bin/sh`, except for persistent `standard` agents. |
 | `resources` | (default none) Kubernetes `requests` and `limits` for the agent container. With `dind`, `kata` or `sysbox` and `ephemeralAgent`, agents run inside the Docker daemon, so use [`docker.resources`](#docker-settings) instead. |
 | `docker` | Docker daemon settings for `dind`, `kata` and `sysbox`. See [Docker settings](#docker-settings). |
+| `gitAccelerator` | (default `true`) Check out through [Git Accelerator](#git-checkout-caching) when it is enabled. |
 
 For faster rollouts with spare cluster capacity, increase `maxSurge` while
 keeping `maxUnavailable: 0`. Set it for every pool or override one pool:

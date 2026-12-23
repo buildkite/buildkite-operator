@@ -161,6 +161,11 @@ start_agent() {
 		set -- "$@" --volume "$BUILDKITE_HOOKS_PATH:$BUILDKITE_HOOKS_PATH:ro" --env BUILDKITE_HOOKS_PATH
 	fi
 
+	# Git Accelerator's certificate, at the same path in the Docker daemon.
+	if [ -n "${AGENT_ENV_GIT_ACCELERATOR_CERT_DIR:-}" ]; then
+		set -- "$@" --volume "$AGENT_ENV_GIT_ACCELERATOR_CERT_DIR:$AGENT_ENV_GIT_ACCELERATOR_CERT_DIR:ro"
+	fi
+
 	# The chart configures agents by setting AGENT_ENV_<name> on this
 	# container, which each agent receives as <name>. Values may contain
 	# newlines, so read each one by name rather than parsing the environment.

@@ -1,4 +1,40 @@
 ---
+# Source: buildkite-operator-chart/templates/git-accelerator.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: git-accelerator
+      app.kubernetes.io/instance: buildkite
+      app.kubernetes.io/name: buildkite-operator
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buildkite-operator
+              app.kubernetes.io/instance: buildkite
+              app.kubernetes.io/component: runner
+            matchExpressions:
+              - key: buildkite.com/runner-pool
+                operator: In
+                values:
+                  - "docker-builds"
+      ports:
+        - port: https
+          protocol: TCP
+
+---
 # Source: buildkite-operator-chart/templates/oci-accelerator.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -9,7 +45,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   podSelector:
@@ -40,7 +76,24 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+automountServiceAccountToken: false
+
+---
+# Source: buildkite-operator-chart/templates/git-accelerator.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/git-accelerator-cache
 automountServiceAccountToken: false
 
 ---
@@ -54,7 +107,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
   annotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/oci-accelerator-cache
@@ -71,7 +124,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 data:
   deletion_cost.py: |-
     """Prefer removing idle agents during scale-in (best effort, not a drain).
@@ -176,7 +229,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 data:
   step-image.sh: |-
     #!/bin/sh
@@ -259,6 +312,11 @@ data:
     	set -- "$@" --volume /opt/agent-hooks:/opt/agent-hooks:ro
     fi
     
+    # Git Accelerator's certificate, which the Docker daemon has at the same path.
+    if [ -n "${GIT_ACCELERATOR_CERT_DIR:-}" ]; then
+    	set -- "$@" --volume "$GIT_ACCELERATOR_CERT_DIR:$GIT_ACCELERATOR_CERT_DIR:ro"
+    fi
+    
     if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
     	set -- "$@" --cpu-period 100000 \
     		--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))"
@@ -300,7 +358,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -317,7 +375,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -326,6 +384,35 @@ subjects:
   - kind: ServiceAccount
     name: buildkite-buildkite-operator-deletion-cost
     namespace: buildkite
+
+---
+# Source: buildkite-operator-chart/templates/git-accelerator.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator
+spec:
+  type: ClusterIP
+  # Sends each runner to the accelerator on its node, falling back to its zone
+  # and then any node while that one isn't ready.
+  trafficDistribution: PreferSameNode
+  selector:
+    app.kubernetes.io/component: git-accelerator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/name: buildkite-operator
+  # The default HTTPS port keeps the agent's accelerator URL free of a port.
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
 
 ---
 # Source: buildkite-operator-chart/templates/oci-accelerator.yaml
@@ -338,7 +425,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   type: ClusterIP
@@ -356,6 +443,152 @@ spec:
       protocol: TCP
 
 ---
+# Source: buildkite-operator-chart/templates/git-accelerator.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: git-accelerator
+      app.kubernetes.io/instance: buildkite
+      app.kubernetes.io/name: buildkite-operator
+  # Each replaced Pod starts with empty storage, so replace a few at a time.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 10%
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buildkite-operator
+        app.kubernetes.io/instance: buildkite
+        app.kubernetes.io/managed-by: Helm
+        helm.sh/chart: buildkite-operator-chart-0.32.0
+        app.kubernetes.io/component: git-accelerator
+    spec:
+      serviceAccountName: buildkite-buildkite-operator-git-accelerator
+      automountServiceAccountToken: false
+      # Covers the 30 second shutdown timeout set below.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
+          operator: Equal
+          value: sysbox
+      containers:
+        - name: git-accelerator
+          image: "buildkite/git-accelerator:v0.3.0@sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: GIT_ACCELERATOR_LISTEN
+              value: 0.0.0.0:6128
+            # The NetworkPolicy below limits who can reach the listener.
+            - name: GIT_ACCELERATOR_TRUSTED_NETWORK
+              value: "true"
+            - name: GIT_ACCELERATOR_TLS_CERT_FILE
+              value: /etc/git-accelerator/tls/tls.crt
+            - name: GIT_ACCELERATOR_TLS_KEY_FILE
+              value: /etc/git-accelerator/tls/tls.key
+            - name: GIT_ACCELERATOR_STORE_DIR
+              value: /var/cache/git-accelerator/store
+            - name: GIT_ACCELERATOR_PUBLIC_ORIGINS
+              value: "github.com"
+            - name: GIT_ACCELERATOR_CLONEKIT_ENABLED
+              value: "true"
+            - name: GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL
+              value: "https://buildkite-buildkite-operator-git-accelerator.buildkite.svc"
+            # Upstream waits up to 5 minutes. Checkouts cut off sooner fall
+            # back to the Git host, which keeps rollouts quick.
+            - name: GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT
+              value: 30s
+            - name: GIT_ACCELERATOR_CLONEKIT_S3_URL
+              value: "s3://ci-git-cache/git-accelerator"
+            - name: GIT_ACCELERATOR_CLONEKIT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "buildkite-buildkite-operator-git-accelerator-signing-key"
+                  key: "signing-key"
+            - name: GIT_ACCELERATOR_MIRROR_SNAPSHOTS_ENABLED
+              value: "true"
+            # Leaves half of storage.size for mirrors.
+            - name: GIT_ACCELERATOR_CLONEKIT_CACHE_MAX_BYTES
+              value: "26843545600"
+            - name: AWS_REGION
+              value: "us-east-1"
+          ports:
+            - name: https
+              containerPort: 6128
+          # /healthz reports whether the store is usable. It skips certificate
+          # verification because it only checks this container's listener.
+          startupProbe:
+            exec:
+              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 90
+          readinessProbe:
+            exec:
+              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Requesting the storage's size keeps the Pod off nodes without the
+          # disk for it, where it would be evicted once storage filled.
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              ephemeral-storage: 50Gi
+              memory: 512Mi
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/git-accelerator/tls
+              readOnly: true
+            - name: storage
+              mountPath: /var/cache/git-accelerator
+            # Git's temporary home directories.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls
+          secret:
+            secretName: "buildkite-buildkite-operator-git-accelerator-tls"
+            defaultMode: 0440
+        - name: storage
+          emptyDir:
+            sizeLimit: 50Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
 # Source: buildkite-operator-chart/templates/oci-accelerator.yaml
 apiVersion: apps/v1
 kind: DaemonSet
@@ -366,7 +599,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   selector:
@@ -380,7 +613,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.1
+        helm.sh/chart: buildkite-operator-chart-0.32.0
         app.kubernetes.io/component: oci-accelerator
     spec:
       serviceAccountName: buildkite-buildkite-operator-oci-accelerator
@@ -528,7 +761,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "docker-builds"
 spec:
@@ -549,7 +782,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.1
+        helm.sh/chart: buildkite-operator-chart-0.32.0
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "docker-builds"
       annotations:
@@ -557,7 +790,7 @@ spec:
         controller.kubernetes.io/pod-deletion-cost: "100"
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
         checksum/deletion-cost: d934da1013c51e1f0566d497e55f022b8670b9d85b56dc473a2096d77f28bf2e
-        checksum/step-image: c9204ce42db95fd502329c7d2204a3853c9e9c7fcd512e9be345c62d6f21970a
+        checksum/step-image: e15a63c555ac131ea5dc18f98bb3d0d5a9b2a1e4bf20eabcfe3e837f9cd43a44
     spec:
       serviceAccountName: buildkite-buildkite-operator-deletion-cost
       automountServiceAccountToken: false
@@ -622,6 +855,11 @@ spec:
               mountPath: /etc/buildkite-agent/docker
             - name: oci-accelerator-ca
               mountPath: /etc/ssl/oci-accelerator-certs
+              readOnly: true
+            # Containers the daemon runs bind-mount this: ephemeral agents and
+            # step image containers, which check out builds.
+            - name: git-accelerator-cert
+              mountPath: /etc/buildkite-agent/git-accelerator
               readOnly: true
       containers:
         # Run the Buildkite agent, which takes jobs from the pool's queue.
@@ -688,6 +926,27 @@ spec:
             # containers see them.
             - name: BUILDKITE_JOB_CONTEXT_DIR
               value: /buildkite/job-context
+            # Checks out through Git Accelerator, trusting its certificate and
+            # bypassing any job proxy for it. A job that sets its own
+            # GIT_CONFIG_COUNT or GIT_SSL_CAINFO checks out from the Git host.
+            - name: BUILDKITE_AGENT_EXPERIMENT
+              value: "git-accelerator-mirror,git-accelerator-clonekit"
+            - name: BUILDKITE_GIT_ACCELERATOR_HOSTS
+              value: "github.com"
+            - name: BUILDKITE_GIT_ACCELERATOR_URL
+              value: "https://buildkite-buildkite-operator-git-accelerator.buildkite.svc"
+            - name: GIT_ACCELERATOR_CERT_DIR
+              value: "/etc/buildkite-agent/git-accelerator"
+            - name: GIT_CONFIG_COUNT
+              value: "2"
+            - name: GIT_CONFIG_KEY_0
+              value: "http.https://buildkite-buildkite-operator-git-accelerator.buildkite.svc/.sslCAInfo"
+            - name: GIT_CONFIG_KEY_1
+              value: "http.https://buildkite-buildkite-operator-git-accelerator.buildkite.svc/.proxy"
+            - name: GIT_CONFIG_VALUE_0
+              value: "/etc/buildkite-agent/git-accelerator/ca.crt"
+            - name: GIT_CONFIG_VALUE_1
+              value: ""
           ports:
             - name: health
               containerPort: 8080
@@ -710,6 +969,9 @@ spec:
               mountPath: /etc/buildkite-agent/docker
             - name: step-image
               mountPath: /opt/step-image
+              readOnly: true
+            - name: git-accelerator-cert
+              mountPath: /etc/buildkite-agent/git-accelerator
               readOnly: true
         # Increase Pod deletion cost if the agent is busy, so scale-in prefers idle Pods.
         - name: deletion-cost
@@ -773,6 +1035,13 @@ spec:
         - name: oci-accelerator-ca
           configMap:
             name: "buildkite-buildkite-operator-oci-accelerator-ca-cert"
+        # Git Accelerator's TLS certificate, which GIT_CONFIG trusts for it.
+        - name: git-accelerator-cert
+          configMap:
+            name: "buildkite-buildkite-operator-git-accelerator-cert"
+            items:
+              - key: tls.crt
+                path: ca.crt
         # step-image.sh to run each job in its step's image.
         - name: step-image
           configMap:
@@ -805,7 +1074,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     buildkite.com/runner-pool: "docker-builds"
 spec:
   scaleTargetRef:
@@ -867,7 +1136,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 spec:
   secretTargetRef:
     - parameter: apiKey
@@ -890,7 +1159,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -937,10 +1206,29 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 spec:
   policyName: buildkite-buildkite-buildkite-operator-deletion-cost
   validationActions: [Deny]
+---
+# Source: buildkite-operator-chart/templates/git-accelerator-secrets.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator-hook
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator-secrets
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade,post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+automountServiceAccountToken: false
+
 ---
 # Source: buildkite-operator-chart/templates/oci-accelerator-ca.yaml
 apiVersion: v1
@@ -952,13 +1240,268 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
     helm.sh/hook-weight: "-10"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 automountServiceAccountToken: false
+
+---
+# Source: buildkite-operator-chart/templates/git-accelerator-secrets.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator-hook
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator-secrets
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade,post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  git_accelerator_secrets.py: |-
+    """Create the Git Accelerator's TLS and signing Secrets, and publish its certificate.
+    
+    create generates a self-signed TLS certificate for SERVICE_HOST into TLS_SECRET
+    unless it exists, generates a signing key into SIGNING_SECRET when that is set
+    and missing, and copies the certificate into CONFIGMAP_NAME for runner Pods.
+    delete removes the ConfigMap, TLS_SECRET and SIGNING_SECRET when set.
+    
+    The certificate is generated through the image's OpenSSL library, because the
+    Python image has no cryptography package and Helm would have to render the
+    private key to generate it in a template.
+    """
+    
+    import base64
+    import ctypes
+    import json
+    import os
+    import ssl
+    import sys
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    
+    
+    TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+    CA_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+    CERTIFICATE = "tls.crt"
+    PRIVATE_KEY = "tls.key"
+    VALIDITY_DAYS = 3650
+    SIGNING_KEY_BYTES = 32
+    
+    
+    def request(method, path, body=None, content_type="application/json"):
+        host = os.environ["KUBERNETES_SERVICE_HOST"]
+        port = os.environ["KUBERNETES_SERVICE_PORT_HTTPS"]
+        with open(TOKEN_PATH, encoding="utf-8") as token:
+            authorization = f"Bearer {token.read().strip()}"
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(
+            f"https://{host}:{port}{path}", data=data, method=method,
+            headers={"Authorization": authorization, "Content-Type": content_type},
+        )
+        context = ssl.create_default_context(cafile=CA_PATH)
+        try:
+            with urllib.request.urlopen(req, context=context, timeout=10) as response:
+                return response.status, json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as error:
+            return error.code, {}
+    
+    
+    def api_path(resource, name=""):
+        namespace = urllib.parse.quote(os.environ["POD_NAMESPACE"], safe="")
+        path = f"/api/v1/namespaces/{namespace}/{resource}"
+        return f"{path}/{urllib.parse.quote(name, safe='')}" if name else path
+    
+    
+    def self_signed_certificate(host):
+        """Returns a PEM certificate and PKCS #8 key for host, valid for VALIDITY_DAYS."""
+        c = ctypes.CDLL("libcrypto.so.3")
+        p, i = ctypes.c_void_p, ctypes.c_int
+        for name, restype, argtypes in (
+            ("EVP_PKEY_Q_keygen", p, None),
+            ("X509_new", p, []),
+            ("X509_set_version", i, [p, ctypes.c_long]),
+            ("X509_get_serialNumber", p, [p]),
+            ("BN_rand", i, [p, i, i, i]),
+            ("BN_new", p, []),
+            ("BN_to_ASN1_INTEGER", p, [p, p]),
+            ("X509_getm_notBefore", p, [p]),
+            ("X509_getm_notAfter", p, [p]),
+            ("X509_gmtime_adj", p, [p, ctypes.c_long]),
+            ("X509_set_pubkey", i, [p, p]),
+            ("X509_get_subject_name", p, [p]),
+            ("X509_NAME_add_entry_by_txt", i, [p, ctypes.c_char_p, i, ctypes.c_char_p, i, i, i]),
+            ("X509_set_issuer_name", i, [p, p]),
+            ("X509V3_EXT_conf_nid", p, [p, p, i, ctypes.c_char_p]),
+            ("X509_add_ext", i, [p, p, i]),
+            ("OBJ_txt2nid", i, [ctypes.c_char_p]),
+            ("X509_sign", i, [p, p, p]),
+            ("EVP_sha256", p, []),
+            ("BIO_new", p, [p]),
+            ("BIO_s_mem", p, []),
+            ("BIO_ctrl", ctypes.c_long, [p, i, ctypes.c_long, p]),
+            ("BIO_free", i, [p]),
+            ("PEM_write_bio_X509", i, [p, p]),
+            ("PEM_write_bio_PrivateKey", i, [p, p, p, p, i, p, p]),
+        ):
+            function = getattr(c, name)
+            function.restype = restype
+            if argtypes is not None:
+                function.argtypes = argtypes
+    
+        def check(result, step):
+            if not result:
+                sys.exit(f"Could not generate the TLS certificate: {step} failed")
+            return result
+    
+        key = check(c.EVP_PKEY_Q_keygen(None, None, b"EC", ctypes.c_char_p(b"P-256")), "key generation")
+        cert = check(c.X509_new(), "X509_new")
+        check(c.X509_set_version(cert, 2), "set version")
+        serial = check(c.BN_new(), "BN_new")
+        check(c.BN_rand(serial, 127, -1, 0), "serial number")
+        check(c.BN_to_ASN1_INTEGER(serial, c.X509_get_serialNumber(cert)), "set serial number")
+        # Valid from an hour ago, allowing for clock skew.
+        check(c.X509_gmtime_adj(c.X509_getm_notBefore(cert), -3600), "set start")
+        check(c.X509_gmtime_adj(c.X509_getm_notAfter(cert), VALIDITY_DAYS * 86400), "set expiry")
+        check(c.X509_set_pubkey(cert, key), "set public key")
+        subject = c.X509_get_subject_name(cert)
+        check(c.X509_NAME_add_entry_by_txt(subject, b"CN", 0x1001, b"git-accelerator", -1, -1, 0), "set subject")
+        check(c.X509_set_issuer_name(cert, subject), "set issuer")
+        for name, value in (
+            ("basicConstraints", b"critical,CA:FALSE"),
+            ("keyUsage", b"critical,digitalSignature"),
+            ("extendedKeyUsage", b"serverAuth"),
+            ("subjectAltName", f"DNS:{host}".encode()),
+        ):
+            extension = check(c.X509V3_EXT_conf_nid(None, None, c.OBJ_txt2nid(name.encode()), value), name)
+            check(c.X509_add_ext(cert, extension, -1), f"add {name}")
+        check(c.X509_sign(cert, key, c.EVP_sha256()), "sign")
+    
+        def pem(write, *args):
+            bio = check(c.BIO_new(c.BIO_s_mem()), "BIO_new")
+            try:
+                check(write(bio, *args) == 1, "PEM encoding")
+                data = ctypes.c_char_p()
+                length = c.BIO_ctrl(bio, 3, 0, ctypes.byref(data))  # BIO_CTRL_INFO
+                return ctypes.string_at(data, length)
+            finally:
+                c.BIO_free(bio)
+    
+        return pem(c.PEM_write_bio_X509, cert), pem(c.PEM_write_bio_PrivateKey, key, None, None, 0, None, None)
+    
+    
+    def get_secret(name):
+        status, secret = request("GET", api_path("secrets", name))
+        if status == 404:
+            return None
+        if status != 200:
+            sys.exit(f"Could not read Secret {name}: HTTP {status}")
+        return secret.get("data", {})
+    
+    
+    def create_secret(name, data, secret_type, labels):
+        body = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": name, "labels": labels},
+            "type": secret_type,
+            "data": {key: base64.b64encode(value).decode() for key, value in data.items()},
+        }
+        status, _ = request("POST", api_path("secrets"), body)
+        if status == 201:
+            print(f"Created Secret {name}", flush=True)
+        elif status == 409:
+            print(f"Using Secret {name} created concurrently", flush=True)
+        else:
+            sys.exit(f"Could not create Secret {name}: HTTP {status}")
+    
+    
+    def tls_certificate(name, host, labels):
+        """Returns the TLS certificate, generating the Secret if it is missing."""
+        data = get_secret(name)
+        if data is None:
+            certificate, private_key = self_signed_certificate(host)
+            create_secret(name, {CERTIFICATE: certificate, PRIVATE_KEY: private_key}, "kubernetes.io/tls", labels)
+            data = get_secret(name)
+        else:
+            print(f"Using existing Secret {name}", flush=True)
+        if not data or CERTIFICATE not in data or PRIVATE_KEY not in data:
+            sys.exit(f"Secret {name} has no {CERTIFICATE} or {PRIVATE_KEY}; delete it to generate a new certificate")
+        return base64.b64decode(data[CERTIFICATE]).decode()
+    
+    
+    def ensure_signing_key(name, key, labels):
+        data = get_secret(name)
+        if data is None:
+            create_secret(name, {key: base64.b64encode(os.urandom(SIGNING_KEY_BYTES))}, "Opaque", labels)
+        elif key not in data:
+            sys.exit(f"Secret {name} has no {key}; delete it to generate a new signing key")
+        else:
+            print(f"Using existing Secret {name}", flush=True)
+    
+    
+    def publish(name, certificate, labels):
+        status, config_map = request("GET", api_path("configmaps", name))
+        if status == 200:
+            if config_map.get("data", {}).get(CERTIFICATE) == certificate:
+                print(f"ConfigMap {name} is up to date", flush=True)
+                return
+            status, _ = request("PATCH", api_path("configmaps", name), {"data": {CERTIFICATE: certificate}},
+                                content_type="application/merge-patch+json")
+            if status != 200:
+                sys.exit(f"Could not update ConfigMap {name}: HTTP {status}")
+            print(f"Updated ConfigMap {name}", flush=True)
+            return
+        if status != 404:
+            sys.exit(f"Could not read ConfigMap {name}: HTTP {status}")
+        body = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": name, "labels": labels},
+            "data": {CERTIFICATE: certificate},
+        }
+        status, _ = request("POST", api_path("configmaps"), body)
+        if status != 201:
+            sys.exit(f"Could not create ConfigMap {name}: HTTP {status}")
+        print(f"Created ConfigMap {name}", flush=True)
+    
+    
+    def delete(resource, kind, name):
+        status, _ = request("DELETE", api_path(resource, name))
+        if status in (200, 202):
+            print(f"Deleted {kind} {name}", flush=True)
+        elif status == 404:
+            print(f"{kind} {name} was already deleted", flush=True)
+        else:
+            sys.exit(f"Could not delete {kind} {name}: HTTP {status}")
+    
+    
+    if __name__ == "__main__":
+        config_map_name = os.environ["CONFIGMAP_NAME"]
+        signing_secret = os.environ.get("SIGNING_SECRET", "")
+        if sys.argv[1:] == ["create"]:
+            labels = json.loads(os.environ["LABELS"])
+            if signing_secret:
+                ensure_signing_key(signing_secret, os.environ["SIGNING_KEY"], labels)
+            certificate = tls_certificate(os.environ["TLS_SECRET"], os.environ["SERVICE_HOST"], labels)
+            publish(config_map_name, certificate, labels)
+        elif sys.argv[1:] == ["delete"]:
+            delete("configmaps", "ConfigMap", config_map_name)
+            delete("secrets", "Secret", os.environ["TLS_SECRET"])
+            if signing_secret:
+                delete("secrets", "Secret", signing_secret)
+        else:
+            sys.exit("usage: git_accelerator_secrets.py create|delete")
+    
 
 ---
 # Source: buildkite-operator-chart/templates/oci-accelerator-ca.yaml
@@ -971,7 +1514,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -1119,6 +1662,41 @@ data:
     
 
 ---
+# Source: buildkite-operator-chart/templates/git-accelerator-secrets.yaml
+# Kubernetes cannot limit create to one name. These objects exist only while
+# the hooks run.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator-hook
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator-secrets
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade,post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["buildkite-buildkite-operator-git-accelerator-tls","buildkite-buildkite-operator-git-accelerator-signing-key"]
+    verbs: ["get", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["buildkite-buildkite-operator-git-accelerator-cert"]
+    verbs: ["get", "patch", "delete"]
+
+---
 # Source: buildkite-operator-chart/templates/oci-accelerator-ca.yaml
 # Kubernetes cannot limit create to one name. These objects exist only while
 # the hooks run.
@@ -1131,7 +1709,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -1154,6 +1732,32 @@ rules:
     verbs: ["get", "patch", "delete"]
 
 ---
+# Source: buildkite-operator-chart/templates/git-accelerator-secrets.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator-hook
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator-secrets
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade,post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: buildkite-buildkite-operator-git-accelerator-hook
+subjects:
+  - kind: ServiceAccount
+    name: buildkite-buildkite-operator-git-accelerator-hook
+    namespace: buildkite
+
+---
 # Source: buildkite-operator-chart/templates/oci-accelerator-ca.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -1164,7 +1768,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -1180,6 +1784,202 @@ subjects:
     namespace: buildkite
 
 ---
+# Source: buildkite-operator-chart/templates/git-accelerator-secrets.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator-create
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator-secrets
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buildkite-operator
+        app.kubernetes.io/instance: buildkite
+        app.kubernetes.io/component: git-accelerator-secrets
+    spec:
+      serviceAccountName: buildkite-buildkite-operator-git-accelerator-hook
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
+          operator: Equal
+          value: sysbox
+      containers:
+        # Reuses the chart's pinned Python image, whose OpenSSL generates the
+        # certificate, to call the Kubernetes API.
+        - name: create-secrets
+          image: "python:3.12.14-alpine3.24@sha256:4c47124a8391cb7a9f571164147d154777cf012a4ece5f86097130d7a4478111"
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "/opt/git-accelerator-secrets/git_accelerator_secrets.py", "create"]
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CONFIGMAP_NAME
+              value: "buildkite-buildkite-operator-git-accelerator-cert"
+            - name: TLS_SECRET
+              value: "buildkite-buildkite-operator-git-accelerator-tls"
+            - name: SIGNING_SECRET
+              value: "buildkite-buildkite-operator-git-accelerator-signing-key"
+            - name: SIGNING_KEY
+              value: "signing-key"
+            - name: SERVICE_HOST
+              value: "buildkite-buildkite-operator-git-accelerator.buildkite.svc"
+            - name: LABELS
+              value: "{\"app.kubernetes.io/component\":\"git-accelerator-secrets\",\"app.kubernetes.io/instance\":\"buildkite\",\"app.kubernetes.io/name\":\"buildkite-operator\"}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts:
+            - name: code
+              mountPath: /opt/git-accelerator-secrets
+              readOnly: true
+            - name: api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: buildkite-buildkite-operator-git-accelerator-hook
+        - name: api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+
+---
+# Source: buildkite-operator-chart/templates/git-accelerator-secrets.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: buildkite-buildkite-operator-git-accelerator-delete
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: git-accelerator-secrets
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buildkite-operator
+        app.kubernetes.io/instance: buildkite
+        app.kubernetes.io/component: git-accelerator-secrets
+    spec:
+      serviceAccountName: buildkite-buildkite-operator-git-accelerator-hook
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
+          operator: Equal
+          value: sysbox
+      containers:
+        # Reuses the chart's pinned Python image, whose OpenSSL generates the
+        # certificate, to call the Kubernetes API.
+        - name: delete-secrets
+          image: "python:3.12.14-alpine3.24@sha256:4c47124a8391cb7a9f571164147d154777cf012a4ece5f86097130d7a4478111"
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "/opt/git-accelerator-secrets/git_accelerator_secrets.py", "delete"]
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CONFIGMAP_NAME
+              value: "buildkite-buildkite-operator-git-accelerator-cert"
+            - name: TLS_SECRET
+              value: "buildkite-buildkite-operator-git-accelerator-tls"
+            - name: SIGNING_SECRET
+              value: "buildkite-buildkite-operator-git-accelerator-signing-key"
+            - name: SIGNING_KEY
+              value: "signing-key"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts:
+            - name: code
+              mountPath: /opt/git-accelerator-secrets
+              readOnly: true
+            - name: api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: buildkite-buildkite-operator-git-accelerator-hook
+        - name: api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+
+---
 # Source: buildkite-operator-chart/templates/oci-accelerator-ca.yaml
 apiVersion: batch/v1
 kind: Job
@@ -1190,7 +1990,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
@@ -1325,7 +2125,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: post-delete

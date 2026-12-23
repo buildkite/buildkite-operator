@@ -825,6 +825,119 @@ assert_fails "ociAccelerator.replicas must be at most 32 with ociAccelerator.pee
 	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1 --set-string runnerPools.linux.runtime=kata \
 	"${accel_args[@]}" --set ociAccelerator.replicas=33 >/dev/null
 
+# Git Accelerator: pools that use it get the agent settings, the certificate
+# and, where agents run in the Docker daemon, the supervisor's AGENT_ENV_
+# copies. Opted-out pools change in no way.
+git_args=(--set-string agentToken.value="${TOKEN}" --set gitAccelerator.enabled=true
+	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=1
+	--set-string runnerPools.kata.queue=kata --set-string runnerPools.kata.runtime=kata
+	--set runnerPools.kata.ephemeralAgent=true --set runnerPools.kata.maxReplicas=1
+	--set-string runnerPools.off.queue=off --set runnerPools.off.maxReplicas=1 --set runnerPools.off.gitAccelerator=false)
+git=$("${HELM}" template test "${CHART_DIR}" --namespace buildkite-runners "${KEDA_API_VERSIONS[@]}" "${git_args[@]}")
+git_url="https://test-buildkite-operator-git-accelerator.buildkite-runners.svc"
+git_cert_mount=$'- name: git-accelerator-cert\n              mountPath: /etc/buildkite-agent/git-accelerator\n              readOnly: true'
+git_linux=$(document "${git}" Deployment test-linux)
+assert_contains "${git_linux}" $'BUILDKITE_AGENT_EXPERIMENT\n              value: "git-accelerator-mirror,git-accelerator-clonekit"'
+assert_contains "${git_linux}" $'BUILDKITE_GIT_ACCELERATOR_URL\n              value: "'"${git_url}"'"'
+assert_contains "${git_linux}" $'BUILDKITE_GIT_ACCELERATOR_HOSTS\n              value: "github.com"'
+assert_contains "${git_linux}" $'GIT_CONFIG_COUNT\n              value: "2"'
+assert_contains "${git_linux}" $'GIT_CONFIG_KEY_0\n              value: "http.'"${git_url}"$'/.sslCAInfo"'
+assert_contains "${git_linux}" $'GIT_CONFIG_VALUE_0\n              value: "/etc/buildkite-agent/git-accelerator/ca.crt"'
+assert_contains "${git_linux}" $'GIT_CONFIG_KEY_1\n              value: "http.'"${git_url}"$'/.proxy"'
+assert_contains "${git_linux}" $'GIT_CONFIG_VALUE_1\n              value: ""'
+assert_contains "${git_linux}" "${git_cert_mount}"
+assert_contains "${git_linux}" $'name: "test-buildkite-operator-git-accelerator-cert"\n            items:\n              - key: tls.crt\n                path: ca.crt'
+git_kata=$(document "${git}" Deployment test-kata)
+git_supervisor=$(awk '/^        - name: supervisor$/,/^        - name: deletion-cost$/' <<<"${git_kata}")
+assert_contains "${git_supervisor}" $'AGENT_ENV_BUILDKITE_GIT_ACCELERATOR_URL\n              value: "'"${git_url}"'"'
+assert_contains "${git_supervisor}" $'AGENT_ENV_GIT_ACCELERATOR_CERT_DIR\n              value: "/etc/buildkite-agent/git-accelerator"'
+assert_contains "${git_supervisor}" $'AGENT_ENV_GIT_CONFIG_VALUE_1\n              value: ""'
+# The supervisor's agents and step containers bind-mount the certificate from
+# the Docker daemon.
+assert_contains "$(awk '/^        - name: dockerd$/,/^      containers:$/' <<<"${git_kata}")" "${git_cert_mount}"
+git_off=$(document "${git}" Deployment test-off)
+if [[ "${git_off}" == *"GIT_ACCELERATOR"* || "${git_off}" == *"git-accelerator"* || "${git_off}" == *"GIT_CONFIG"* ]]; then
+	echo "An opted-out runner pool was configured for Git Accelerator" >&2
+	exit 1
+fi
+git_policy=$(document "${git}" NetworkPolicy test-buildkite-operator-git-accelerator)
+assert_contains "${git_policy}" $'values:\n                  - "kata"\n                  - "linux"\n      ports:'
+git_ds=$(document "${git}" DaemonSet test-buildkite-operator-git-accelerator)
+assert_contains "${git_ds}" 'image: "buildkite/git-accelerator:v0.3.0@sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb"'
+assert_contains "${git_ds}" $'GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL\n              value: "'"${git_url}"'"'
+assert_contains "${git_ds}" $'GIT_ACCELERATOR_PUBLIC_ORIGINS\n              value: "github.com"'
+assert_contains "${git_ds}" $'tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata\n      containers:'
+assert_contains "${git_ds}" $'limits:\n              memory: 4Gi\n            requests:\n              cpu: 250m\n              ephemeral-storage: 50Gi\n              memory: 512Mi'
+assert_contains "${git_ds}" "maxUnavailable: 10%"
+# Without object storage, the accelerator has no signing key or bucket.
+if [[ "${git_ds}" == *"SIGNING"* || "${git_ds}" == *"S3_URL"* || "${git_ds}" == *"SNAPSHOTS"* || "${git_ds}" == *"AWS_"* ]]; then
+	echo "Git Accelerator rendered object storage settings without a bucket" >&2
+	exit 1
+fi
+assert_contains "$(document "${git}" Service test-buildkite-operator-git-accelerator)" "trafficDistribution: PreferSameNode"
+[[ $(count_kind "${git}" Secret) -eq 1 ]] || { echo "The chart rendered a Git Accelerator Secret itself" >&2; exit 1; }
+git_create=$(document "${git}" Job test-buildkite-operator-git-accelerator-create)
+assert_contains "${git_create}" $'SERVICE_HOST\n              value: "test-buildkite-operator-git-accelerator.buildkite-runners.svc"'
+if [[ "${git_create}" == *"SIGNING_SECRET"* ]]; then
+	echo "The secrets hook generated a signing key without object storage" >&2
+	exit 1
+fi
+# The delete Job still removes a signing key left from when a bucket was set.
+assert_contains "$(document "${git}" Job test-buildkite-operator-git-accelerator-delete)" \
+	$'SIGNING_SECRET\n              value: "test-buildkite-operator-git-accelerator-signing-key"'
+
+# With a bucket, the hook generates a signing key that only the accelerator
+# reads, and half the storage caps seed copies.
+git_s3=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" \
+	--set-string gitAccelerator.objectStorage.url=s3://cache/git --set-string gitAccelerator.storage.size=10Gi)
+git_s3_ds=$(document "${git_s3}" DaemonSet test-buildkite-operator-git-accelerator)
+assert_contains "${git_s3_ds}" $'GIT_ACCELERATOR_CLONEKIT_SIGNING_KEY\n              valueFrom:\n                secretKeyRef:\n                  name: "test-buildkite-operator-git-accelerator-signing-key"\n                  key: "signing-key"'
+assert_contains "${git_s3_ds}" $'GIT_ACCELERATOR_MIRROR_SNAPSHOTS_ENABLED\n              value: "true"'
+assert_contains "${git_s3_ds}" $'GIT_ACCELERATOR_CLONEKIT_CACHE_MAX_BYTES\n              value: "5368709120"'
+assert_contains "$(document "${git_s3}" Job test-buildkite-operator-git-accelerator-create)" \
+	$'SIGNING_SECRET\n              value: "test-buildkite-operator-git-accelerator-signing-key"'
+if [[ "$(document "${git_s3}" Deployment test-linux)" == *"signing-key"* ]]; then
+	echo "Runner Pods referenced the Git Accelerator signing key" >&2
+	exit 1
+fi
+# A supplied signing key is read but never created or deleted.
+git_own_key=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" \
+	--set-string gitAccelerator.objectStorage.url=s3://cache \
+	--set-string gitAccelerator.objectStorage.signingKey.existingSecret.name=shared-key \
+	--set-string gitAccelerator.objectStorage.signingKey.existingSecret.key=key)
+assert_contains "$(document "${git_own_key}" DaemonSet test-buildkite-operator-git-accelerator)" $'name: "shared-key"\n                  key: "key"'
+if [[ "$(document "${git_own_key}" Job test-buildkite-operator-git-accelerator-create)" == *"SIGNING_SECRET"* ||
+	"$(document "${git_own_key}" Job test-buildkite-operator-git-accelerator-delete)" == *"SIGNING_SECRET"* ||
+	"$(document "${git_own_key}" Role test-buildkite-operator-git-accelerator-hook)" == *"shared-key"* ]]; then
+	echo "The secrets hook could create or delete a supplied signing key" >&2
+	exit 1
+fi
+
+# Hook Pods run where the accelerator does, including on tainted kata nodes,
+# and their Job names stay short enough for a long release name.
+assert_contains "$(document "${git}" Job test-buildkite-operator-git-accelerator-create)" \
+	$'tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata'
+long_release=$("${HELM}" template buildkite-runners-production "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}")
+while read -r job; do
+	[[ ${#job} -le 63 ]] || { echo "Hook Job name ${job} is longer than 63 characters" >&2; exit 1; }
+done < <(awk '/^kind: Job$/ { job = 1 } job && /^  name: / { print $2; job = 0 }' <<<"${long_release}")
+
+# With every pool opted out, or the accelerator disabled, nothing renders.
+for args in "--set runnerPools.linux.gitAccelerator=false --set runnerPools.kata.gitAccelerator=false" "--set gitAccelerator.enabled=false"; do
+	# shellcheck disable=SC2086
+	unused=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" ${args})
+	if [[ "${unused}" == *"git-accelerator"* || "${unused}" == *"GIT_CONFIG"* ]]; then
+		echo "Git Accelerator rendered with no runner pool using it: ${args}" >&2
+		exit 1
+	fi
+done
+assert_fails "gitAccelerator requires Kubernetes 1.34 or later" "${git_args[@]}" --kube-version 1.33.5
+assert_fails "gitAccelerator.extraEnv.GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT is managed by the chart" \
+	"${git_args[@]}" --set-string gitAccelerator.extraEnv.GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT=5m
+assert_fails "does not match pattern" "${git_args[@]}" --set 'gitAccelerator.hosts={github.com:443}'
+assert_fails "'/gitAccelerator/objectStorage/url': '/b' does not match pattern" "${git_args[@]}" --set-string gitAccelerator.objectStorage.url=/b
+assert_fails "gitAccelerator.storage.size must be a positive Kubernetes storage quantity" "${git_args[@]}" --set-string gitAccelerator.storage.size=lots
+
 # Docker runners always share a writable Docker client configuration for the
 # Pod's lifetime; standard runners have none.
 docker_config_mount=$'- name: docker-config\n              mountPath: /etc/buildkite-agent/docker'

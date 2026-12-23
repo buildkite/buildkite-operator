@@ -67,6 +67,7 @@ docker run --detach --privileged --name "${ID}-dockerd" \
 wait_for "Docker daemon" inner info
 docker exec "${ID}-dockerd" sh -c "echo '{\"auths\":{}}' >${DOCKER_CONFIG_DIR}/config.json"
 docker exec "${ID}-dockerd" sh -ec 'mkdir /opt/agent-hooks && touch /opt/agent-hooks/environment'
+docker exec "${ID}-dockerd" sh -ec 'mkdir -p /etc/buildkite-agent/git-accelerator && echo accelerator-cert >/etc/buildkite-agent/git-accelerator/ca.crt'
 
 # The stand-in agent checks the supervisor's arguments, records which agent
 # ran the job, and exits once the test releases it. Like the real agent, it
@@ -104,6 +105,8 @@ fi
 	[ "$GIT_CONFIG_VALUE_0" = "$(printf '%s\n%s' "it's \"one\"" 'line $two \')" ] &&
 	[ -z "${AGENT_ENV_BUILDKITE_AGENT_EXPERIMENT+set}" ] ||
 	{ echo "Agent did not receive AGENT_ENV_ variables under their own names" >&2; exit 74; }
+[ "$(cat "$GIT_ACCELERATOR_CERT_DIR/ca.crt")" = accelerator-cert ] && ! touch "$GIT_ACCELERATOR_CERT_DIR/write-test" 2>/dev/null ||
+	{ echo "Git Accelerator certificate missing or writable" >&2; exit 75; }
 touch "$DOCKER_CONFIG/seen-$BUILDKITE_AGENT_NAME"
 mkdir -p /buildkite/builds
 touch "/buildkite/builds/$BUILDKITE_AGENT_NAME"
@@ -161,6 +164,7 @@ start_supervisor() {
 		--env DEFAULT_STEP_IMAGE=test-step:default \
 		--env AGENT_ENV_BUILDKITE_AGENT_EXPERIMENT=git-accelerator-mirror,git-accelerator-clonekit \
 		--env "AGENT_ENV_GIT_CONFIG_VALUE_0=it's \"one\""$'\n''line $two \' \
+		--env AGENT_ENV_GIT_ACCELERATOR_CERT_DIR=/etc/buildkite-agent/git-accelerator \
 		"${CLI_IMAGE}" /bin/sh -c 'export PATH="$DOCKER_CONFIG/bin:$PATH"; exec /bin/sh /opt/supervisor/supervisor.sh' >/dev/null
 }
 start_supervisor test-agent:1

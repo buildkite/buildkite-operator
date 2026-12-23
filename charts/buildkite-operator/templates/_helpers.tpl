@@ -172,6 +172,115 @@ The accelerator Pods' ServiceAccount, or empty for the namespace's default.
 {{- printf "http://%s.%s.svc:5128" (include "buildkite-operator.ociAcceleratorName" .) .Release.Namespace }}
 {{- end }}
 
+{{- define "buildkite-operator.gitAcceleratorName" -}}
+{{- printf "%s-git-accelerator" (include "buildkite-operator.fullname" . | trunc 36 | trimSuffix "-") }}
+{{- end }}
+
+{{/*
+Returns "true" when a runner pool checks out through Git Accelerator. Called
+with (dict "root" $ "settings" <entry settings>).
+*/}}
+{{- define "buildkite-operator.usesGitAccelerator" -}}
+{{- if and .root.Values.gitAccelerator.enabled .settings.gitAccelerator -}}
+true
+{{- end }}
+{{- end }}
+
+{{/*
+Returns the runtimes of runner pools that check out through Git Accelerator,
+as a JSON list, so the release installs it when the list isn't empty.
+*/}}
+{{- define "buildkite-operator.gitAcceleratorRuntimes" -}}
+{{- $root := . }}
+{{- $runtimes := list }}
+{{- range $entry := include "buildkite-operator.runnerPoolEntries" . | fromJsonArray }}
+{{- if include "buildkite-operator.usesGitAccelerator" (dict "root" $root "settings" $entry.settings) }}
+{{- $runtimes = append $runtimes $entry.settings.runtime | uniq }}
+{{- end }}
+{{- end }}
+{{- toJson $runtimes }}
+{{- end }}
+
+{{- define "buildkite-operator.gitAcceleratorHost" -}}
+{{- printf "%s.%s.svc" (include "buildkite-operator.gitAcceleratorName" .) .Release.Namespace }}
+{{- end }}
+
+{{- define "buildkite-operator.gitAcceleratorTLSSecretName" -}}
+{{- printf "%s-tls" (include "buildkite-operator.gitAcceleratorName" .) }}
+{{- end }}
+
+{{/*
+ConfigMap holding only the TLS certificate, which runner Pods mount.
+*/}}
+{{- define "buildkite-operator.gitAcceleratorCertName" -}}
+{{- printf "%s-cert" (include "buildkite-operator.gitAcceleratorName" .) }}
+{{- end }}
+
+{{- define "buildkite-operator.gitAcceleratorSigningSecretName" -}}
+{{- .Values.gitAccelerator.objectStorage.signingKey.existingSecret.name | default (printf "%s-signing-key" (include "buildkite-operator.gitAcceleratorName" .)) }}
+{{- end }}
+
+{{- define "buildkite-operator.gitAcceleratorHookName" -}}
+{{- printf "%s-hook" (include "buildkite-operator.gitAcceleratorName" .) }}
+{{- end }}
+
+{{/*
+The accelerator Pods' ServiceAccount, or empty for the namespace's default.
+*/}}
+{{- define "buildkite-operator.gitAcceleratorServiceAccountName" -}}
+{{- $sa := .Values.gitAccelerator.serviceAccount }}
+{{- if $sa.create }}
+{{- $sa.name | default (include "buildkite-operator.gitAcceleratorName" .) }}
+{{- else }}
+{{- $sa.name }}
+{{- end }}
+{{- end }}
+
+{{/*
+Tolerations for Git Accelerator Pods: the user's, plus the chart's kata and
+sysbox taints when those pools use the accelerator, as a JSON list.
+*/}}
+{{- define "buildkite-operator.gitAcceleratorTolerations" -}}
+{{- $runtimes := include "buildkite-operator.gitAcceleratorRuntimes" . | fromJsonArray }}
+{{- $tolerations := .Values.gitAccelerator.tolerations }}
+{{- range $runtime := list "kata" "sysbox" }}
+{{- if has $runtime $runtimes }}
+{{- $tolerations = append $tolerations (dict "key" "experiments.buildkite.com/runtime" "operator" "Equal" "value" $runtime "effect" "NoSchedule") }}
+{{- end }}
+{{- end }}
+{{- toJson $tolerations }}
+{{- end }}
+
+{{/*
+Where runner containers find the accelerator's certificate, as ca.crt.
+*/}}
+{{- define "buildkite-operator.gitAcceleratorCertDir" -}}
+/etc/buildkite-agent/git-accelerator
+{{- end }}
+
+{{/*
+Environment that points an agent at Git Accelerator: the agent's experiments
+and settings, Git config that trusts the accelerator's certificate and sends
+its requests without a proxy, and GIT_ACCELERATOR_CERT_DIR, which step-image.sh
+bind-mounts into step containers. Called with the root context.
+*/}}
+{{- define "buildkite-operator.gitAcceleratorAgentEnv" -}}
+{{- $url := printf "https://%s" (include "buildkite-operator.gitAcceleratorHost" .) }}
+{{- $certDir := include "buildkite-operator.gitAcceleratorCertDir" . }}
+{{- $config := list (list (printf "http.%s/.sslCAInfo" $url) (printf "%s/ca.crt" $certDir)) (list (printf "http.%s/.proxy" $url) "") }}
+{{- $env := dict
+    "BUILDKITE_AGENT_EXPERIMENT" "git-accelerator-mirror,git-accelerator-clonekit"
+    "BUILDKITE_GIT_ACCELERATOR_URL" $url
+    "BUILDKITE_GIT_ACCELERATOR_HOSTS" (join "," .Values.gitAccelerator.hosts)
+    "GIT_ACCELERATOR_CERT_DIR" $certDir
+    "GIT_CONFIG_COUNT" (len $config | toString) }}
+{{- range $index, $entry := $config }}
+{{- $_ := set $env (printf "GIT_CONFIG_KEY_%d" $index) (index $entry 0) }}
+{{- $_ := set $env (printf "GIT_CONFIG_VALUE_%d" $index) (index $entry 1) }}
+{{- end }}
+{{- toJson $env }}
+{{- end }}
+
 {{- define "buildkite-operator.agentTokenSecretRef" -}}
 {{- if .Values.agentToken.existingSecret.name -}}
 name: {{ .Values.agentToken.existingSecret.name | quote }}

@@ -1,0 +1,256 @@
+{{- $runtimes := include "buildkite-operator.gitAcceleratorRuntimes" . | fromJsonArray }}
+{{- if $runtimes }}
+{{- $accelerator := .Values.gitAccelerator }}
+{{- if not (semverCompare ">=1.34-0" .Capabilities.KubeVersion.Version) }}
+{{- fail (printf "gitAccelerator requires Kubernetes 1.34 or later for PreferSameNode traffic distribution, got %s" .Capabilities.KubeVersion.Version) }}
+{{- end }}
+{{- $managed := list "GIT_ACCELERATOR_LISTEN" "GIT_ACCELERATOR_TRUSTED_NETWORK" "GIT_ACCELERATOR_TLS_CERT_FILE" "GIT_ACCELERATOR_TLS_KEY_FILE" "GIT_ACCELERATOR_STORE_DIR" "GIT_ACCELERATOR_PUBLIC_ORIGINS" "GIT_ACCELERATOR_INTERNAL_ORIGINS" "GIT_ACCELERATOR_CLONEKIT_ENABLED" "GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL" "GIT_ACCELERATOR_CLONEKIT_S3_URL" "GIT_ACCELERATOR_CLONEKIT_SIGNING_KEY" "GIT_ACCELERATOR_CLONEKIT_CACHE_MAX_BYTES" "GIT_ACCELERATOR_MIRROR_SNAPSHOTS_ENABLED" "GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT" }}
+{{- range $name := keys $accelerator.extraEnv | sortAlpha }}
+{{- if has $name $managed }}
+{{- fail (printf "gitAccelerator.extraEnv.%s is managed by the chart" $name) }}
+{{- end }}
+{{- end }}
+{{- $name := include "buildkite-operator.gitAcceleratorName" . }}
+{{- $serviceAccount := include "buildkite-operator.gitAcceleratorServiceAccountName" . }}
+{{- $storageBytes := include "buildkite-operator.storageBytes" (dict "value" $accelerator.storage.size "field" "gitAccelerator.storage.size") | float64 }}
+{{- $objectStorage := $accelerator.objectStorage }}
+{{- $selector := dict "app.kubernetes.io/name" (include "buildkite-operator.name" .) "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "git-accelerator" }}
+{{- if $accelerator.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $serviceAccount }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buildkite-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: git-accelerator
+  {{- with $accelerator.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buildkite-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: git-accelerator
+spec:
+  type: ClusterIP
+  # Sends each runner to the accelerator on its node, falling back to its zone
+  # and then any node while that one isn't ready.
+  trafficDistribution: PreferSameNode
+  selector:
+    {{- toYaml $selector | nindent 4 }}
+  # The default HTTPS port keeps the agent's accelerator URL free of a port.
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buildkite-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: git-accelerator
+spec:
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  # Each replaced Pod starts with empty storage, so replace a few at a time.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ $accelerator.rollingUpdate.maxUnavailable }}
+  template:
+    metadata:
+      labels:
+        {{- include "buildkite-operator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: git-accelerator
+      {{- with include "buildkite-operator.registryCredentialsChecksum" . }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with $serviceAccount }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      {{- /* IRSA and EKS Pod Identity project their own tokens for objectStorage. */}}
+      automountServiceAccountToken: false
+      {{- with include "buildkite-operator.imagePullSecrets" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      # Covers the 30 second shutdown timeout set below.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with $accelerator.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- /* Kata and sysbox runner nodes carry the taint their pools tolerate. */}}
+      {{- with include "buildkite-operator.gitAcceleratorTolerations" . | fromJsonArray }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: git-accelerator
+          image: "{{ $accelerator.image.repository }}:{{ $accelerator.image.tag }}@{{ $accelerator.image.digest }}"
+          imagePullPolicy: {{ $accelerator.image.pullPolicy }}
+          env:
+            - name: GIT_ACCELERATOR_LISTEN
+              value: 0.0.0.0:6128
+            # The NetworkPolicy below limits who can reach the listener.
+            - name: GIT_ACCELERATOR_TRUSTED_NETWORK
+              value: "true"
+            - name: GIT_ACCELERATOR_TLS_CERT_FILE
+              value: /etc/git-accelerator/tls/tls.crt
+            - name: GIT_ACCELERATOR_TLS_KEY_FILE
+              value: /etc/git-accelerator/tls/tls.key
+            - name: GIT_ACCELERATOR_STORE_DIR
+              value: /var/cache/git-accelerator/store
+            - name: GIT_ACCELERATOR_PUBLIC_ORIGINS
+              value: {{ join "," $accelerator.hosts | quote }}
+            - name: GIT_ACCELERATOR_CLONEKIT_ENABLED
+              value: "true"
+            - name: GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL
+              value: "https://{{ include "buildkite-operator.gitAcceleratorHost" . }}"
+            # Upstream waits up to 5 minutes. Checkouts cut off sooner fall
+            # back to the Git host, which keeps rollouts quick.
+            - name: GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT
+              value: 30s
+            {{- if $objectStorage.url }}
+            - name: GIT_ACCELERATOR_CLONEKIT_S3_URL
+              value: {{ $objectStorage.url | quote }}
+            - name: GIT_ACCELERATOR_CLONEKIT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "buildkite-operator.gitAcceleratorSigningSecretName" . | quote }}
+                  key: {{ $objectStorage.signingKey.existingSecret.key | quote }}
+            - name: GIT_ACCELERATOR_MIRROR_SNAPSHOTS_ENABLED
+              value: "true"
+            # Leaves half of storage.size for mirrors.
+            - name: GIT_ACCELERATOR_CLONEKIT_CACHE_MAX_BYTES
+              value: {{ divf $storageBytes 2 | floor | printf "%.0f" | quote }}
+            {{- with $objectStorage.region }}
+            - name: AWS_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if $objectStorage.existingSecret.name }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $objectStorage.existingSecret.name | quote }}
+                  key: {{ $objectStorage.existingSecret.accessKeyIdKey | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $objectStorage.existingSecret.name | quote }}
+                  key: {{ $objectStorage.existingSecret.secretAccessKeyKey | quote }}
+            {{- end }}
+            {{- end }}
+            {{- range $key := keys $accelerator.extraEnv | sortAlpha }}
+            - name: {{ $key }}
+              value: {{ get $accelerator.extraEnv $key | quote }}
+            {{- end }}
+          ports:
+            - name: https
+              containerPort: 6128
+          # /healthz reports whether the store is usable. It skips certificate
+          # verification because it only checks this container's listener.
+          startupProbe:
+            exec:
+              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 90
+          readinessProbe:
+            exec:
+              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Requesting the storage's size keeps the Pod off nodes without the
+          # disk for it, where it would be evicted once storage filled.
+          resources:
+            {{- $requests := mergeOverwrite (dict "ephemeral-storage" $accelerator.storage.size) (deepCopy ($accelerator.resources.requests | default dict)) }}
+            {{- toYaml (merge (dict "requests" $requests) (deepCopy $accelerator.resources)) | nindent 12 }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/git-accelerator/tls
+              readOnly: true
+            - name: storage
+              mountPath: /var/cache/git-accelerator
+            # Git's temporary home directories.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ include "buildkite-operator.gitAcceleratorTLSSecretName" . | quote }}
+            defaultMode: 0440
+        - name: storage
+          emptyDir:
+            sizeLimit: {{ $accelerator.storage.size }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- if $accelerator.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buildkite-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: git-accelerator
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ include "buildkite-operator.name" . }}
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: runner
+            matchExpressions:
+              - key: buildkite.com/runner-pool
+                operator: In
+                values:
+                  {{- range $entry := include "buildkite-operator.runnerPoolEntries" . | fromJsonArray }}
+                  {{- if include "buildkite-operator.usesGitAccelerator" (dict "root" $ "settings" $entry.settings) }}
+                  - {{ $entry.name | quote }}
+                  {{- end }}
+                  {{- end }}
+      ports:
+        - port: https
+          protocol: TCP
+{{- end }}
+{{- end }}
