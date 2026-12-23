@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator
 spec:
   podSelector:
@@ -40,7 +40,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 automountServiceAccountToken: false
 
 ---
@@ -54,7 +54,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 data:
   deletion_cost.py: |-
     """Prefer removing idle agents during scale-in (best effort, not a drain).
@@ -159,7 +159,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 data:
   ephemeral-agent.sh: |-
     #!/bin/sh
@@ -531,7 +531,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 data:
   step-image.sh: |-
     #!/bin/sh
@@ -655,7 +655,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -672,7 +672,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -693,7 +693,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator
 spec:
   type: ClusterIP
@@ -722,7 +722,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator
 spec:
   clusterIP: None
@@ -749,7 +749,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "docker"
 spec:
@@ -770,7 +770,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.1
+        helm.sh/chart: buildkite-operator-chart-0.31.2
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "docker"
       annotations:
@@ -1028,7 +1028,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "docker-builds"
 spec:
@@ -1049,7 +1049,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.1
+        helm.sh/chart: buildkite-operator-chart-0.31.2
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "docker-builds"
       annotations:
@@ -1294,7 +1294,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "linux"
 spec:
@@ -1315,7 +1315,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.1
+        helm.sh/chart: buildkite-operator-chart-0.31.2
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "linux"
       annotations:
@@ -1461,7 +1461,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "untrusted"
 spec:
@@ -1482,7 +1482,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.1
+        helm.sh/chart: buildkite-operator-chart-0.31.2
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "untrusted"
       annotations:
@@ -1725,7 +1725,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator
 spec:
   replicas: 2
@@ -1742,7 +1742,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.1
+        helm.sh/chart: buildkite-operator-chart-0.31.2
         app.kubernetes.io/component: oci-accelerator
     spec:
       automountServiceAccountToken: false
@@ -1769,9 +1769,10 @@ spec:
                     app.kubernetes.io/name: buildkite-operator
                     app.kubernetes.io/instance: buildkite
                     app.kubernetes.io/component: oci-accelerator
-      # Covers the default 15 second accelerator drain and, with peering, a
-      # second 15 second peer drain. Increase this if overriding the shutdown timeout.
-      terminationGracePeriodSeconds: 40
+      # Covers the 10 second preStop delay, the default 15 second accelerator
+      # drain and, with peering, a second 15 second peer drain. Increase this if
+      # overriding the shutdown timeout.
+      terminationGracePeriodSeconds: 50
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -1835,6 +1836,12 @@ spec:
           ports:
             - name: proxy
               containerPort: 5128
+          # The accelerator closes its listener on SIGTERM. Waiting first keeps it
+          # accepting connections until the Service stops routing to this Pod.
+          lifecycle:
+            preStop:
+              exec:
+                command: [sleep, "10"]
           # Probes stay local, including when remote metrics are enabled.
           startupProbe:
             exec:
@@ -1901,7 +1908,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     buildkite.com/runner-pool: "docker"
 spec:
   scaleTargetRef:
@@ -1963,7 +1970,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     buildkite.com/runner-pool: "docker-builds"
 spec:
   scaleTargetRef:
@@ -2025,7 +2032,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     buildkite.com/runner-pool: "linux"
 spec:
   scaleTargetRef:
@@ -2087,7 +2094,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     buildkite.com/runner-pool: "untrusted"
 spec:
   scaleTargetRef:
@@ -2149,7 +2156,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 spec:
   secretTargetRef:
     - parameter: apiKey
@@ -2172,7 +2179,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -2219,7 +2226,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
 spec:
   policyName: buildkite-buildkite-buildkite-operator-deletion-cost
   validationActions: [Deny]
@@ -2234,7 +2241,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2253,7 +2260,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2413,7 +2420,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2446,7 +2453,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -2472,7 +2479,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
@@ -2600,7 +2607,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.1
+    helm.sh/chart: buildkite-operator-chart-0.31.2
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: post-delete
