@@ -100,6 +100,10 @@ fi
 	{ echo "Agent did not receive the step-image CPU limit" >&2; exit 72; }
 [ -f "$BUILDKITE_HOOKS_PATH/environment" ] && ! touch "$BUILDKITE_HOOKS_PATH/write-test" 2>/dev/null ||
 	{ echo "Agent hooks missing or writable" >&2; exit 73; }
+[ "$BUILDKITE_AGENT_EXPERIMENT" = git-accelerator-mirror,git-accelerator-clonekit ] &&
+	[ "$GIT_CONFIG_VALUE_0" = "$(printf '%s\n%s' "it's \"one\"" 'line $two \')" ] &&
+	[ -z "${AGENT_ENV_BUILDKITE_AGENT_EXPERIMENT+set}" ] ||
+	{ echo "Agent did not receive AGENT_ENV_ variables under their own names" >&2; exit 74; }
 touch "$DOCKER_CONFIG/seen-$BUILDKITE_AGENT_NAME"
 mkdir -p /buildkite/builds
 touch "/buildkite/builds/$BUILDKITE_AGENT_NAME"
@@ -155,6 +159,8 @@ start_supervisor() {
 		--env "STEP_IMAGE_SCRIPT=${STEP_IMAGE_SCRIPT}" \
 		--env BUILDKITE_HOOKS_PATH=/opt/agent-hooks \
 		--env DEFAULT_STEP_IMAGE=test-step:default \
+		--env AGENT_ENV_BUILDKITE_AGENT_EXPERIMENT=git-accelerator-mirror,git-accelerator-clonekit \
+		--env "AGENT_ENV_GIT_CONFIG_VALUE_0=it's \"one\""$'\n''line $two \' \
 		"${CLI_IMAGE}" /bin/sh -c 'export PATH="$DOCKER_CONFIG/bin:$PATH"; exec /bin/sh /opt/supervisor/supervisor.sh' >/dev/null
 }
 start_supervisor test-agent:1

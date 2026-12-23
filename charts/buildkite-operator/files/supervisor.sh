@@ -161,6 +161,14 @@ start_agent() {
 		set -- "$@" --volume "$BUILDKITE_HOOKS_PATH:$BUILDKITE_HOOKS_PATH:ro" --env BUILDKITE_HOOKS_PATH
 	fi
 
+	# The chart configures agents by setting AGENT_ENV_<name> on this
+	# container, which each agent receives as <name>. Values may contain
+	# newlines, so read each one by name rather than parsing the environment.
+	for name in $(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^AGENT_ENV_[A-Za-z_][A-Za-z0-9_]*$/) print name }'); do
+		eval "value=\${$name}"
+		set -- "$@" --env "${name#AGENT_ENV_}=$value"
+	done
+
 	if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
 		set -- "$@" --cpu-period 100000 \
 			--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))" \
