@@ -640,6 +640,9 @@ fi
 	--set-string ociAccelerator.objectStorage.region=us-east-1 \
 	--set-string ociAccelerator.objectStorage.existingSecret.name=s3-keys >/dev/null
 "${KUBECTL[@]}" rollout status daemonset/"${ACCEL_NAME}" -n "${ACCEL_NAMESPACE}" --timeout=3m
+# The DaemonSet's selector also matches the StatefulSet's terminating Pods, so
+# reading its logs below could pick one of them.
+"${KUBECTL[@]}" wait --for=delete pod/"${ACCEL_NAME}-0" pod/"${ACCEL_NAME}-1" -n "${ACCEL_NAMESPACE}" --timeout=1m
 [[ -z "$("${KUBECTL[@]}" get statefulsets -n "${ACCEL_NAMESPACE}" -o name)" \
 	&& -z "$("${KUBECTL[@]}" get service "${ACCEL_NAME}-peers" -n "${ACCEL_NAMESPACE}" --ignore-not-found -o name)" ]] || {
 	echo "perNode left StatefulSet resources behind" >&2

@@ -618,9 +618,10 @@ spec:
     spec:
       serviceAccountName: buildkite-buildkite-operator-oci-accelerator
       automountServiceAccountToken: false
-      # Covers the default 15 second accelerator drain and, with peering, a
-      # second 15 second peer drain. Increase this if overriding the shutdown timeout.
-      terminationGracePeriodSeconds: 40
+      # Covers the 10 second preStop delay, the default 15 second accelerator
+      # drain and, with peering, a second 15 second peer drain. Increase this if
+      # overriding the shutdown timeout.
+      terminationGracePeriodSeconds: 50
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -695,6 +696,12 @@ spec:
           ports:
             - name: proxy
               containerPort: 5128
+          # The accelerator closes its listener on SIGTERM. Waiting first keeps it
+          # accepting connections until the Service stops routing to this Pod.
+          lifecycle:
+            preStop:
+              exec:
+                command: [sleep, "10"]
           # Probes stay local, including when remote metrics are enabled.
           startupProbe:
             exec:
