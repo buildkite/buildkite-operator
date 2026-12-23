@@ -88,8 +88,9 @@ spec:
       {{- with include "buildkite-operator.imagePullSecrets" . }}
       {{- . | nindent 6 }}
       {{- end }}
-      # Covers the 30 second shutdown timeout set below.
-      terminationGracePeriodSeconds: 45
+      # Covers the 10 second preStop delay and the 30 second shutdown timeout
+      # set below.
+      terminationGracePeriodSeconds: 55
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -169,6 +170,12 @@ spec:
           ports:
             - name: https
               containerPort: 6128
+          # The accelerator closes its listener on SIGTERM. Waiting first keeps it
+          # accepting connections until the Service stops routing to this Pod.
+          lifecycle:
+            preStop:
+              exec:
+                command: [sleep, "10"]
           # /healthz reports whether the store is usable. It skips certificate
           # verification because it only checks this container's listener.
           startupProbe:

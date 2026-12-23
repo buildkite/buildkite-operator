@@ -714,8 +714,9 @@ Each accelerator keeps mirrors and seeds in its `emptyDir`:
   the bucket.
 - Updates replace `rollingUpdate.maxUnavailable` Pods at a time, and those
   nodes' runners use other nodes' accelerators until the new Pods are ready.
-- On shutdown the accelerator gets 30 seconds to finish requests. Checkouts it
-  cuts off fall back to the Git host.
+- On shutdown the accelerator keeps accepting connections for 10 seconds while
+  the Service stops routing to the Pod, then gets 30 seconds to finish
+  requests. Checkouts it cuts off fall back to the Git host.
 
 Snapshot builds of large repositories can take minutes of CPU and several GiB
 of memory, so the default memory limit is 4Gi. Raise it for large
