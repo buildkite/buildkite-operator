@@ -21,3 +21,13 @@ The accelerator runs on every node the runner pools using it can run on. Each ru
 Accelerator Pods share cached content through s3://ci-image-cache/oci-accelerator. Anyone who can read the bucket gets every cached layer, including private ones.
 
 The chart generated the accelerator's CA in Secret buildkite-buildkite-operator-oci-accelerator-ca, and runners trust its certificate in ConfigMap buildkite-buildkite-operator-oci-accelerator-ca-cert. Both are deleted on uninstall. To rotate the CA, delete the Secret and run helm upgrade, then restart the accelerator DaemonSet and those runner pools' Deployments.
+
+docker-builds, linux, untrusted check out repositories on github.com through Git Accelerator, which runs on every node those pools can run on. Agents need v4.18.0 or later, and Git 2.31 or later wherever checkouts run. Agents fall back to the Git host when the accelerator can't serve a checkout:
+
+  kubectl logs daemonset/buildkite-buildkite-operator-git-accelerator -n buildkite
+
+Accelerator Pods share seeds and mirror snapshots through s3://ci-git-cache/git-accelerator. Anyone who can read the bucket can read every cached repository, and anyone who can write to it can change the code seeded checkouts build.
+
+The chart generated the accelerator's TLS certificate in Secret buildkite-buildkite-operator-git-accelerator-tls, and runners trust it through ConfigMap buildkite-buildkite-operator-git-accelerator-cert. To rotate it, delete the Secret, run helm upgrade, then restart the accelerator DaemonSet:
+
+  kubectl rollout restart daemonset/buildkite-buildkite-operator-git-accelerator -n buildkite

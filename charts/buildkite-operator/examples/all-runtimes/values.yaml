@@ -3,7 +3,9 @@
 # caching through two independent OCI Accelerator replicas, which one pool
 # opts out of, and step images, which another opts out of, and a composed
 # agent runtime. All pools share agent hooks from an existing ConfigMap.
-# Two Docker pools share a queue with proportional scaling.
+# Two Docker pools share a queue with proportional scaling. Every pool but the
+# kata pool checks out through Git Accelerator, without object storage, so
+# persistent and ephemeral agents in each other runtime use it.
 # Run `make helm-examples` after changing this file or the chart to update
 # rendered.yaml and NOTES.txt.
 agentToken:
@@ -17,6 +19,9 @@ metricsToken:
 ociAccelerator:
   enabled: true
   replicas: 2
+
+gitAccelerator:
+  enabled: true
 
 defaults:
   hooksConfigMap: agent-hooks
@@ -47,6 +52,7 @@ runnerPools:
     runtime: kata
     ephemeralAgent: true
     maxReplicas: 6
+    gitAccelerator: false
     docker:
       ociAccelerator: false
       agentRuntimeImage: buildkite/agent-base:ubuntu-noble-hosted-toolchains

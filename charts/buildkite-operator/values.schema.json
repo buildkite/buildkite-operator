@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
-  "required": ["defaults", "runnerPools", "supervisor", "deletionCost", "ociAccelerator", "agentToken", "metricsToken", "registryCredentials", "keda"],
+  "required": ["defaults", "runnerPools", "supervisor", "deletionCost", "ociAccelerator", "gitAccelerator", "agentToken", "metricsToken", "registryCredentials", "keda"],
   "properties": {
     "defaults": {
       "allOf": [
         { "$ref": "#/$defs/runnerSettings" },
         {
-          "required": ["runtime", "ephemeralAgent", "hooksConfigMap", "minReplicas", "pollingInterval", "scalingFormula", "cooldownPeriod", "scaleDownStabilizationWindowSeconds", "scaleUpLimit", "terminationGracePeriodSeconds", "rollingUpdate", "image", "nodeSelector", "tolerations", "resources", "docker"],
+          "required": ["runtime", "ephemeralAgent", "hooksConfigMap", "minReplicas", "pollingInterval", "scalingFormula", "cooldownPeriod", "scaleDownStabilizationWindowSeconds", "scaleUpLimit", "terminationGracePeriodSeconds", "rollingUpdate", "image", "nodeSelector", "tolerations", "resources", "docker", "gitAccelerator"],
           "properties": {
             "rollingUpdate": { "required": ["maxUnavailable", "maxSurge"] },
             "image": { "required": ["repository", "tag", "pullPolicy"] },
@@ -157,6 +157,103 @@
         "resources": { "type": "object" }
       }
     },
+    "gitAccelerator": {
+      "type": "object",
+      "required": ["enabled", "hosts", "objectStorage", "serviceAccount", "storage", "extraEnv", "networkPolicy", "nodeSelector", "tolerations", "rollingUpdate", "image", "resources"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" }
+        },
+        "objectStorage": {
+          "type": "object",
+          "required": ["url", "region", "existingSecret", "signingKey"],
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "pattern": "^(s3://[^/?#\\s]+(/[^?#\\s]+)?(\\?endpoint=[^&#\\s]+)?)?$" },
+            "region": { "type": "string" },
+            "existingSecret": {
+              "type": "object",
+              "required": ["name", "accessKeyIdKey", "secretAccessKeyKey"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "accessKeyIdKey": { "type": "string", "minLength": 1 },
+                "secretAccessKeyKey": { "type": "string", "minLength": 1 }
+              }
+            },
+            "signingKey": {
+              "type": "object",
+              "required": ["existingSecret"],
+              "additionalProperties": false,
+              "properties": {
+                "existingSecret": {
+                  "type": "object",
+                  "required": ["name", "key"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string" },
+                    "key": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "serviceAccount": {
+          "type": "object",
+          "required": ["create", "name", "annotations"],
+          "additionalProperties": false,
+          "properties": {
+            "create": { "type": "boolean" },
+            "name": { "type": "string" },
+            "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "required": ["size"],
+          "additionalProperties": false,
+          "properties": {
+            "size": { "type": "string", "minLength": 1 }
+          }
+        },
+        "extraEnv": {
+          "type": "object",
+          "propertyNames": { "pattern": "^GIT_ACCELERATOR_[A-Z0-9_]+$" },
+          "additionalProperties": { "type": "string" }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "required": ["enabled"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "rollingUpdate": {
+          "type": "object",
+          "required": ["maxUnavailable"],
+          "additionalProperties": false,
+          "properties": {
+            "maxUnavailable": {
+              "oneOf": [
+                { "type": "integer", "minimum": 1 },
+                { "type": "string", "pattern": "^([1-9][0-9]?|100)%$" }
+              ]
+            }
+          }
+        },
+        "image": { "$ref": "#/$defs/pinnedSidecar/properties/image" },
+        "resources": { "type": "object" }
+      }
+    },
     "agentToken": { "$ref": "#/$defs/token" },
     "metricsToken": { "$ref": "#/$defs/token" },
     "registryCredentials": {
@@ -301,7 +398,8 @@
             "defaultStepImage": { "type": "string" },
             "agentRuntimeImage": { "type": "string", "pattern": "^[^,\\s]*$" }
           }
-        }
+        },
+        "gitAccelerator": { "type": "boolean" }
       }
     }
   }

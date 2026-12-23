@@ -123,6 +123,10 @@ StatefulSet or DaemonSet, Services, NetworkPolicy and CA objects. See
 [OCI Accelerator resources and peering](#oci-accelerator-resources-and-peering)
 and [OCI Accelerator CA](#oci-accelerator-ca).
 
+With Git Accelerator enabled and used by a pool, the accelerator's DaemonSet,
+Service, NetworkPolicy, TLS and signing key objects. See
+[Git Accelerator](#git-accelerator).
+
 ## Running jobs
 
 ### Ephemeral agents
@@ -666,3 +670,167 @@ The CA's private key stays off runner Pods:
 
 Pods read the CA at startup, so after replacing it, restart the accelerator
 StatefulSet or DaemonSet and the runner Deployments.
+
+### Git Accelerator
+
+See [Git checkout caching](../README.md#git-checkout-caching). With
+`gitAccelerator.enabled` and at least one pool using it, the chart installs:
+
+- A DaemonSet running one accelerator on each node the runner pools using it
+  can run on, placed the same way as
+  [per-node OCI Accelerators](#per-node-accelerators).
+- A ClusterIP Service on port 443 with `trafficDistribution: PreferSameNode`,
+  so each runner uses the accelerator on its own node, then one in its zone,
+  then any ready one.
+- A NetworkPolicy that admits only runner Pods of pools using the accelerator.
+- The TLS and signing key Secrets, and the certificate ConfigMap, described
+  below.
+
+| Setting | Description |
+| --- | --- |
+| `gitAccelerator.enabled` | (default `false`) Install the accelerator for pools with `gitAccelerator`. |
+| `gitAccelerator.hosts` | (default `[github.com]`) Exact DNS names of the public Git hosts to cache. |
+| `gitAccelerator.objectStorage.url` | (default none) Bucket as `s3://bucket[/prefix][?endpoint=host[:port]]`. Setting it shares seeds and mirror snapshots. |
+| `gitAccelerator.objectStorage.region` | (default none) Set as `AWS_REGION`, which the accelerator needs even on EC2. |
+| `gitAccelerator.objectStorage.existingSecret.name` | (default none) Secret in the release namespace with static keys. Empty uses the standard AWS credential chain. |
+| `gitAccelerator.objectStorage.existingSecret.accessKeyIdKey` | (default `AWS_ACCESS_KEY_ID`) Secret key holding the access key ID. |
+| `gitAccelerator.objectStorage.existingSecret.secretAccessKeyKey` | (default `AWS_SECRET_ACCESS_KEY`) Secret key holding the secret access key. |
+| `gitAccelerator.objectStorage.signingKey.existingSecret.name` | (default none) Secret in the release namespace holding the signing key. Empty generates one. |
+| `gitAccelerator.objectStorage.signingKey.existingSecret.key` | (default `signing-key`) Secret key holding the signing key. |
+| `gitAccelerator.serviceAccount.create` | (default `false`) Create a ServiceAccount for the accelerator Pods. |
+| `gitAccelerator.serviceAccount.name` | (default none) ServiceAccount name. With `create`, defaults to `<release>-buildkite-operator-git-accelerator`. |
+| `gitAccelerator.serviceAccount.annotations` | (default `{}`) Annotations on the created ServiceAccount, such as `eks.amazonaws.com/role-arn`. |
+| `gitAccelerator.storage.size` | (default `20Gi`) Size of each node's `emptyDir`, also requested as `ephemeral-storage`. |
+| `gitAccelerator.extraEnv` | (default `{}`) Extra `GIT_ACCELERATOR_*` settings. The chart rejects ones it manages. |
+| `gitAccelerator.networkPolicy.enabled` | (default `true`) Create the NetworkPolicy. |
+| `gitAccelerator.nodeSelector` | (default `{}`) Nodes to run the accelerator on. Empty follows the node selectors of the pools using it. |
+| `gitAccelerator.tolerations` | (default `[]`) Tolerations added to those of the pools using it. |
+| `gitAccelerator.rollingUpdate.maxUnavailable` | (default `10%`) Accelerator Pods an update replaces at once. |
+| `gitAccelerator.resources` | (default 250m CPU and 512Mi memory requested, memory limited to 4Gi) Resources for each accelerator Pod. |
+
+#### Checkouts
+
+The chart configures each runner pool that uses the accelerator:
+
+- It enables the agent's `git-accelerator-mirror` and
+  `git-accelerator-clonekit` experiments, and sets the accelerator's URL and
+  `hosts`.
+- `GIT_CONFIG_COUNT` variables trust the accelerator's certificate and send
+  its requests without a proxy, for the accelerator's URL only.
+- The certificate is mounted at `/etc/buildkite-agent/git-accelerator` in the
+  agent and Docker daemon containers. Ephemeral agents and step image
+  containers bind-mount it from the daemon.
+
+The agent decides how to fetch each checkout. A fresh checkout of a build
+pinned to a commit downloads the default branch's seed and fetches only the
+commit if the seed lacks it. Other checkouts fetch through the accelerator's
+mirror. A Git remote mirror the pipeline sets takes precedence over the
+accelerator.
+
+A seeded checkout has the build commit's full history, but not other branches,
+or tags outside the build's branch. Pull request builds also lack the base
+branch, so commands such as `git diff origin/main...` can fail. Set
+`BUILDKITE_GIT_FETCH_BASE_BRANCH=optimistic` to fetch the base branch during
+checkout.
+
+The accelerator caches the Git host's approval of a credential for 30 seconds,
+or 15 minutes for anonymous access. Revoked credentials, or a repository made
+private, can read cached data until then. Set
+`GIT_ACCELERATOR_AUTHORIZATION_TTL` or
+`GIT_ACCELERATOR_AUTHORIZATION_ANONYMOUS_TTL` to `"0s"` in `extraEnv` to check
+every request with the Git host.
+
+#### Storage and updates
+
+Each accelerator keeps mirrors and seeds in its `emptyDir`:
+
+- The accelerator never removes mirrors. When its storage fills, Kubernetes
+  evicts the Pod, and its replacement starts empty.
+- With object storage, half of `storage.size` caps the seeds it copies from
+  the bucket.
+- Updates replace `rollingUpdate.maxUnavailable` Pods at a time, and those
+  nodes' runners use other nodes' accelerators until the new Pods are ready.
+  Without object storage, another node's accelerator can't verify the seed
+  download URLs it hands out, so fresh checkouts routed there fall back to the
+  Git host straight away.
+- On shutdown the accelerator keeps accepting connections for 10 seconds while
+  the Service stops routing to the Pod, then gets 30 seconds to finish
+  requests. Checkouts it cuts off fall back to the Git host.
+
+Snapshot builds of large repositories can take minutes of CPU and several GiB
+of memory, so the default memory limit is 4Gi. Raise it for large
+repositories, or the accelerator restarts with empty storage.
+
+#### Object storage and signing key
+
+With `objectStorage.url`, accelerators publish seeds and mirror snapshots to
+the bucket, and every accelerator serves them:
+
+- Give the accelerator's role `s3:GetObject`, `s3:PutObject` and
+  `s3:DeleteObject` on the prefix, and `s3:ListBucket` on the bucket. The
+  store must support conditional writes.
+- The accelerator removes old seeds and snapshots itself. Don't let lifecycle
+  rules expire its objects, or a repository whose seed file is gone won't get
+  a new one until its branch changes.
+- Anyone who can read the bucket can read every cached repository.
+- The agent doesn't rehash a seed's objects, and commit verification doesn't
+  detect changed ones. Anyone who can write to the bucket can change the code
+  that seeded checkouts build. Every accelerator Pod holds write credentials,
+  so a job that escapes to an accelerator's node can reach them.
+
+A signing key protects seed download URLs and snapshot records. By default, a
+hook Job generates 32 random bytes into the Secret
+`<release>-buildkite-operator-git-accelerator-signing-key` if it doesn't exist,
+and deletes it on uninstall. Releases that share a bucket prefix need the same
+key, so create it once and name it in each release:
+
+```bash
+# Create a signing key to share between releases
+kubectl create secret generic git-accelerator-signing-key \
+  --namespace buildkite-runner-stack \
+  --from-literal=signing-key="$(openssl rand -base64 32)"
+```
+
+Then set `gitAccelerator.objectStorage.signingKey.existingSecret.name:
+git-accelerator-signing-key`. The chart never creates, changes or deletes a
+Secret you name. Changing the key invalidates download URLs and snapshot
+records signed with the old one, so new mirrors fetch whole repositories from
+the Git host until the next snapshot. Seeds stay usable.
+
+#### Certificate
+
+Runners reach the accelerator over HTTPS with a self-signed certificate for
+the Service's DNS name, valid for 2 years:
+
+- A hook Job generates it with `git-accelerator init` before the first
+  install into the Secret `<release>-buildkite-operator-git-accelerator-tls`,
+  and keeps it across upgrades. Helm never renders or stores the private key.
+- Runner Pods trust only that certificate, from the ConfigMap
+  `<release>-buildkite-operator-git-accelerator-cert`, and only for the
+  accelerator's URL.
+- After `helm uninstall`, a hook Job deletes both, and any generated signing
+  key. `helm uninstall --no-hooks` leaves them behind, as does turning the
+  accelerator off with an upgrade. Delete them yourself in that case.
+
+The chart never renews the certificate. Once it expires, every checkout falls
+back to the Git host without failing, so rotate it before then. To see when it
+expires:
+
+```bash
+# Print the certificate's expiry date
+kubectl get configmap <release>-buildkite-operator-git-accelerator-cert \
+  --namespace buildkite-runner-stack -o jsonpath='{.data.tls\.crt}' \
+  | openssl x509 -noout -enddate
+```
+
+To rotate the certificate, delete the Secret, run `helm upgrade`, then restart
+the accelerator:
+
+```bash
+# Restart the accelerator to load a new certificate
+kubectl rollout restart daemonset/<release>-buildkite-operator-git-accelerator \
+  --namespace buildkite-runner-stack
+```
+
+Runner Pods read the new certificate within a minute, without restarting.
+Until the accelerator restarts, checkouts fall back to the Git host.

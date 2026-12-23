@@ -144,6 +144,10 @@ defaults:
     # the README's "Agent runtime image".
     agentRuntimeImage: ""
 
+  # Check out through Git Accelerator when gitAccelerator.enabled is true. Set
+  # false to check out directly from the repository's host.
+  gitAccelerator: true
+
 # Each runner pool serves one Buildkite queue. Each is a KEDA-autoscaled
 # Deployment named <release>-<name>, with Pods labelled
 # buildkite.com/runner-pool=<name>. Set queue and maxReplicas. Everything else
@@ -388,6 +392,115 @@ ociAccelerator:
       memory: 512Mi
     limits:
       memory: 2Gi
+
+# Git Accelerator caches Git repositories on runner nodes, so checkouts by
+# pools with gitAccelerator fetch from their own node instead of the Git host.
+# It runs one Pod on every node nodeSelector and tolerations allow, in a
+# DaemonSet, and needs Kubernetes 1.34+. Agents fall back to the Git host
+# whenever it can't serve a checkout. Needs agent v4.18.0+ and Git 2.31+
+# wherever checkouts run. See the README's "Git checkout caching".
+gitAccelerator:
+  enabled: false
+
+  # Exact DNS names of the public Git hosts to cache, without ports. Checkouts
+  # of HTTPS repository URLs on these hosts use the accelerator. SSH URLs don't,
+  # except git@github.com: URLs with Buildkite-managed Git credentials.
+  hosts:
+    - github.com
+
+  # Share CloneKit seeds and mirror snapshots through an S3 or S3-compatible
+  # bucket, so a new accelerator Pod can serve checkouts without fetching
+  # whole repositories from the Git host. Anyone who can read the bucket can
+  # read every cached repository. Anyone who can write to it can change the
+  # code that seeded checkouts build, and every accelerator Pod can write to
+  # it. See docs/appendices.md.
+  objectStorage:
+
+    # s3://bucket[/prefix][?endpoint=host[:port]]. Empty disables object
+    # storage. Use endpoint for stores other than AWS, which are reached over
+    # HTTPS.
+    url: ""
+
+    # Set as AWS_REGION, which the accelerator needs even on EC2.
+    region: ""
+
+    # A Secret in the release namespace holding static keys, for stores other
+    # than AWS. Leave name empty to use the standard AWS credential chain, such
+    # as IRSA or EKS Pod Identity through serviceAccount.
+    existingSecret:
+      name: ""
+      accessKeyIdKey: AWS_ACCESS_KEY_ID
+      secretAccessKeyKey: AWS_SECRET_ACCESS_KEY
+
+    # Key that signs seed download URLs and snapshot records in the bucket. By
+    # default, a hook generates one into a <release>-...-git-accelerator-signing-key
+    # Secret if none exists, and deletes it on uninstall. Releases sharing a
+    # bucket prefix need the same key: set existingSecret.name to a Secret in
+    # the release namespace whose key holds standard base64 of at least 32
+    # random bytes, such as from openssl rand -base64 32.
+    signingKey:
+      existingSecret:
+        name: ""
+        key: signing-key
+
+  # ServiceAccount for the accelerator Pods, such as one bound to an IAM role
+  # for objectStorage. With create false and no name, they use the namespace's
+  # default ServiceAccount. Kubernetes API tokens are never mounted.
+  serviceAccount:
+    create: false
+    name: ""
+    annotations: {}
+
+  # An emptyDir on each node holding mirrors and seeds, also requested as
+  # ephemeral-storage. It empties whenever the accelerator Pod is replaced.
+  # The accelerator doesn't remove mirrors, so a Pod that fills it is evicted
+  # and starts again empty. Half of it caps the seeds copied from objectStorage.
+  # A node without this much free disk leaves its Pod Pending, which stalls
+  # rollouts and helm --wait, so use nodeSelector to place it on runner nodes.
+  storage:
+    size: 20Gi
+
+  # Extra GIT_ACCELERATOR_* settings, such as
+  # GIT_ACCELERATOR_AUTHORIZATION_TTL: "0s". You can't set ones the chart
+  # manages: the listener, TLS, store, hosts, CloneKit, object storage,
+  # snapshots, the seed cache cap and the shutdown timeout.
+  #
+  # The accelerator caches access checks for 30 seconds for requests with
+  # credentials, and 15 minutes for anonymous ones. Revoked credentials, or a
+  # repository made private, can still read cached data until then.
+  extraEnv: {}
+
+  # Allow only runner Pods of this release's pools with gitAccelerator to reach
+  # the accelerator. Requires a network plugin that enforces NetworkPolicy.
+  networkPolicy:
+    enabled: true
+
+  # Where accelerator Pods run. They also tolerate the taints of the runner
+  # pools using the accelerator and, unless you set nodeSelector, run only on
+  # nodes those pools' node selectors match. A pool with no node selector lets
+  # them run on every node. See the README's "Node placement".
+  nodeSelector: {}
+  tolerations: []
+
+  # Replacement Pods start with empty storage, so this limits how many nodes'
+  # caches an upgrade empties at once. A count or a percentage string.
+  rollingUpdate:
+    maxUnavailable: 10%
+
+  # Digest pins the multi-platform index.
+  image:
+    repository: buildkite/git-accelerator
+    tag: v0.3.0
+    digest: sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb
+    pullPolicy: IfNotPresent
+
+  # Per Pod. Snapshots of large repositories can briefly use several GiB.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 4Gi
 
 agentToken:
   value: ""

@@ -34,6 +34,10 @@ ACCEL_IMAGE=$("${HELM}" show values "${CHART_DIR}" | awk '
 	section && $1 == "repository:" { repository = $2 }
 	section && $1 == "digest:" { digest = $2 }
 	END { print repository "@" digest }')
+GIT_NAMESPACE="buildkite-runners-git"
+GIT_RELEASE="git"
+GIT_NAME="${GIT_RELEASE}-buildkite-operator-git-accelerator"
+GIT_URL="https://${GIT_NAME}.${GIT_NAMESPACE}.svc"
 KEDA_NAMESPACE="keda"
 KEDA_RELEASE="keda"
 
@@ -70,6 +74,8 @@ cleanup() {
 	"${HELM_CLUSTER[@]}" uninstall "${SECOND_RELEASE}" --namespace "${SECOND_NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
 	"${HELM_CLUSTER[@]}" uninstall "${ACCEL_RELEASE}" --namespace "${ACCEL_NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
 	"${KUBECTL[@]}" delete namespace "${ACCEL_NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
+	"${HELM_CLUSTER[@]}" uninstall "${GIT_RELEASE}" --namespace "${GIT_NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
+	"${KUBECTL[@]}" delete namespace "${GIT_NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
 	"${HELM_CLUSTER[@]}" uninstall "${KEDA_RELEASE}" --namespace "${KEDA_NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
 	"${KUBECTL[@]}" delete namespace "${NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
 	"${KUBECTL[@]}" delete namespace "${SECOND_NAMESPACE}" --ignore-not-found >/dev/null 2>&1 || true
@@ -678,5 +684,222 @@ done
 }
 [[ -z "$("${KUBECTL[@]}" get jobs,roles,serviceaccounts -n "${ACCEL_NAMESPACE}" -l app.kubernetes.io/component=oci-accelerator-ca -o name)" ]] || {
 	echo "CA hook resources remained after uninstall" >&2
+	exit 1
+}
+
+# Git Accelerator serves real agent checkouts of a small public github.com
+# repository: in a persistent standard agent's container, and in a step image
+# container started through step-image.sh from an ephemeral dind agent that the
+# supervisor started. Agents run the bootstrap themselves, without the
+# Buildkite API, which a resolved commit skips. Its NetworkPolicy is enabled
+# only after the clones, as for OCI Accelerator above.
+GIT_REPO=https://github.com/octocat/Hello-World.git
+GIT_COMMIT=7fd1a60b01f91b314f59955a4e4d4e80d8edf11d
+"${KUBECTL[@]}" create namespace "${GIT_NAMESPACE}"
+"${HELM_CLUSTER[@]}" install "${GIT_RELEASE}" "${CHART_DIR}" \
+	--namespace "${GIT_NAMESPACE}" \
+	--set defaults.terminationGracePeriodSeconds=5 \
+	--set-string defaults.image.pullPolicy=IfNotPresent \
+	--set-string defaults.docker.resources.requests.cpu=100m \
+	--set-string defaults.docker.resources.requests.memory=256Mi \
+	--set-string defaults.docker.resources.requests.ephemeral-storage=1Gi \
+	--set-string agentToken.value=not-a-real-agent-token \
+	--set-string runnerPools.git.queue=git \
+	--set runnerPools.git.maxReplicas=1 \
+	--set-string runnerPools.git-dind.queue=git-dind \
+	--set-string runnerPools.git-dind.runtime=dind \
+	--set runnerPools.git-dind.ephemeralAgent=true \
+	--set runnerPools.git-dind.maxReplicas=1 \
+	--set-string runnerPools.git-off.queue=git-off \
+	--set runnerPools.git-off.maxReplicas=1 \
+	--set runnerPools.git-off.gitAccelerator=false \
+	--set-string runnerPools.git-off.image.repository=registry.k8s.io/pause \
+	--set-string runnerPools.git-off.image.tag=3.10 \
+	--set gitAccelerator.enabled=true \
+	--set gitAccelerator.networkPolicy.enabled=false \
+	--set-string gitAccelerator.storage.size=1Gi \
+	--set-string gitAccelerator.resources.requests.cpu=100m
+git_tls_cert() {
+	"${KUBECTL[@]}" get secret "${GIT_NAME}-tls" -n "${GIT_NAMESPACE}" -o jsonpath='{.data.tls\.crt}' | base64 -d
+}
+git_configmap_cert() {
+	"${KUBECTL[@]}" get configmap "${GIT_NAME}-cert" -n "${GIT_NAMESPACE}" -o jsonpath='{.data.tls\.crt}'
+}
+git_cert=$(git_tls_cert)
+[[ "${git_cert}" == "-----BEGIN CERTIFICATE-----"* ]] || { echo "The chart did not generate a Git Accelerator TLS Secret" >&2; exit 1; }
+[[ "$(git_configmap_cert)" == "${git_cert}" ]] || { echo "The Git Accelerator certificate ConfigMap does not match its Secret" >&2; exit 1; }
+[[ -z "$("${KUBECTL[@]}" get jobs,roles,serviceaccounts -n "${GIT_NAMESPACE}" -l app.kubernetes.io/component=git-accelerator-secrets -o name)" ]] || {
+	echo "Git Accelerator hook resources remained after install" >&2
+	exit 1
+}
+"${KUBECTL[@]}" rollout status daemonset/"${GIT_NAME}" -n "${GIT_NAMESPACE}" --timeout=3m
+# The stand-in token can't register, so the standard agent exits. Run its
+# checkouts in a copy of its Pod whose agent container waits instead, with the
+# chart's environment and mounts. Patching the Deployment would conflict with
+# later upgrades.
+git_runner=$(runner_pods "${GIT_NAMESPACE}" git | head -1)
+"${KUBECTL[@]}" get "${git_runner}" -n "${GIT_NAMESPACE}" -o json | python3 -c '
+import json, sys
+pod = json.load(sys.stdin)
+spec = pod["spec"]
+agent = next(c for c in spec["containers"] if c["name"] == "agent")
+agent.update(command=["sleep", "infinity"], args=[])
+agent.pop("readinessProbe", None)
+spec["containers"] = [agent]
+spec.pop("nodeName", None)
+labels = pod["metadata"]["labels"]
+labels.pop("pod-template-hash", None)
+print(json.dumps({"apiVersion": "v1", "kind": "Pod", "spec": spec,
+	"metadata": {"name": "git-checkout", "labels": labels}}))' |
+	"${KUBECTL[@]}" apply -n "${GIT_NAMESPACE}" -f - >/dev/null
+"${KUBECTL[@]}" wait --for=condition=Ready pod/git-checkout -n "${GIT_NAMESPACE}" --timeout=3m
+git_pod=pod/git-checkout
+in_git_agent() { "${KUBECTL[@]}" exec -n "${GIT_NAMESPACE}" "${git_pod}" -c agent -- "$@"; }
+
+# Like the agent, these runs take the accelerator settings from the agent's
+# environment and pass the job's environment to bootstrap.
+git_job_env=(BUILDKITE_AGENT_ACCESS_TOKEN=unused BUILDKITE_AGENT_ENDPOINT=http://127.0.0.1:1
+	BUILDKITE_AGENT_NAME=e2e BUILDKITE_ORGANIZATION_SLUG=org BUILDKITE_PIPELINE_SLUG=pipeline
+	BUILDKITE_BUILD_NUMBER=1 BUILDKITE_PIPELINE_PROVIDER=github BUILDKITE_PLUGINS_PATH=/tmp/plugins
+	BUILDKITE_REPO="${GIT_REPO}" BUILDKITE_COMMIT="${GIT_COMMIT}" BUILDKITE_COMMIT_RESOLVED=true BUILDKITE_BRANCH=master
+	BUILDKITE_PULL_REQUEST=false
+	'BUILDKITE_COMMAND=test "$(git rev-parse HEAD)" = "$BUILDKITE_COMMIT"')
+git_checkout_log() {
+	grep 'Remote Git mirror' <<<"$1" | sed 's/\x1b\[[0-9;]*m//g' || true
+}
+# The first checkout initializes the mirror and seed generation runs after it,
+# so a second fresh checkout finds the seed.
+for attempt in 1 2 3 4 5 6; do
+	output=$(in_git_agent env "${git_job_env[@]}" BUILDKITE_JOB_ID="standard-${attempt}" \
+		BUILDKITE_BUILD_PATH="/tmp/builds-${attempt}" buildkite-agent bootstrap 2>&1) || {
+		echo "Standard agent checkout ${attempt} failed" >&2
+		echo "${output}" >&2
+		exit 1
+	}
+	mirror=$(git_checkout_log "${output}")
+	[[ "${mirror}" == *"outcome=hit"*"source=git-accelerator"* ]] || {
+		echo "Standard agent did not check out through Git Accelerator" >&2
+		echo "${output}" >&2
+		exit 1
+	}
+	[[ "${mirror}" == *"seed=hit"* ]] && break
+	sleep 5
+done
+[[ "${mirror}" == *"seed=hit"* ]] || { echo "Standard agent never checked out from a CloneKit seed: ${mirror}" >&2; exit 1; }
+
+# The ephemeral dind agent runs in the Docker daemon, with the accelerator
+# settings the supervisor passes it, and its job checks out in a step image
+# container that step-image.sh starts. The stand-in token can't register, so
+# the agent image's `start` waits instead, leaving the job to run with the
+# agent's own environment and mounts.
+"${KUBECTL[@]}" wait --for=condition=Initialized pod -n "${GIT_NAMESPACE}" \
+	-l buildkite.com/runner-pool=git-dind --timeout=3m
+git_dind_pod=$(runner_pods "${GIT_NAMESPACE}" git-dind)
+[[ $(wc -l <<<"${git_dind_pod}") -eq 1 ]] || { echo "Expected one dind runner Pod: ${git_dind_pod}" >&2; exit 1; }
+in_git_dockerd() { "${KUBECTL[@]}" exec -i -n "${GIT_NAMESPACE}" "${git_dind_pod}" -c dockerd -- "$@"; }
+agent_image=$("${KUBECTL[@]}" get "${git_dind_pod}" -n "${GIT_NAMESPACE}" \
+	-o jsonpath='{.spec.containers[?(@.name=="supervisor")].env[?(@.name=="AGENT_IMAGE")].value}')
+in_git_dockerd sh -ec 'mkdir -p /stand-in && cd /stand-in
+	printf "#!/bin/sh\n[ \"\$1\" = start ] && exec sleep infinity\nexec /usr/local/bin/real-buildkite-agent \"\$@\"\n" >buildkite-agent
+	chmod +x buildkite-agent
+	printf "FROM %s\nRUN mv /usr/local/bin/buildkite-agent /usr/local/bin/real-buildkite-agent\nCOPY buildkite-agent /usr/local/bin/\n" "$1" >Dockerfile
+	docker pull --quiet "$1" >/dev/null
+	docker build --quiet --tag "$1" . >/dev/null' sh "${agent_image}"
+# The supervisor's next agent runs the stand-in.
+in_git_dockerd docker rm --force buildkite-agent >/dev/null 2>&1 || true
+for _ in $(seq 1 60); do
+	in_git_dockerd docker exec buildkite-agent test -x /usr/local/bin/real-buildkite-agent 2>/dev/null && break
+	sleep 2
+done
+in_git_agent_container() { in_git_dockerd docker exec "$@"; }
+in_git_agent_container buildkite-agent test -x /usr/local/bin/real-buildkite-agent || {
+	echo "Supervisor did not start the stand-in dind agent" >&2
+	"${KUBECTL[@]}" logs "${git_dind_pod}" -n "${GIT_NAMESPACE}" -c supervisor >&2 || true
+	exit 1
+}
+job_args=()
+for line in "${git_job_env[@]}"; do job_args+=(--env "${line}"); done
+output=$(in_git_agent_container "${job_args[@]}" --env BUILDKITE_JOB_ID=dind \
+	--env "BUILDKITE_IMAGE=${agent_image}" --env BUILDKITE_CANCEL_SIGNAL_TIMEOUT=10s \
+	--env BUILDKITE_BIN_PATH=/buildkite/bin --env BUILDKITE_BUILD_PATH=/buildkite/builds \
+	buildkite-agent sh -c 'exec $BUILDKITE_BOOTSTRAP_SCRIPT_PATH' 2>&1) || {
+	echo "Step image checkout from the ephemeral dind agent failed" >&2
+	echo "${output}" >&2
+	exit 1
+}
+[[ "${output}" == *"~~~ Running in ${agent_image}"* && "$(git_checkout_log "${output}")" == *"outcome=hit"*"source=git-accelerator"* ]] || {
+	echo "Step image did not check out through Git Accelerator" >&2
+	echo "${output}" >&2
+	exit 1
+}
+off_pod=$(runner_pods "${GIT_NAMESPACE}" git-off)
+[[ -z "$("${KUBECTL[@]}" get "${off_pod}" -n "${GIT_NAMESPACE}" -o jsonpath='{.spec.containers[0].env[?(@.name=="BUILDKITE_GIT_ACCELERATOR_URL")].value}')" ]] || {
+	echo "An opted-out runner pool was configured for Git Accelerator" >&2
+	exit 1
+}
+
+# With the NetworkPolicy, only runner Pods of pools using the accelerator reach
+# it. Enforcement can take a few seconds to apply.
+"${HELM_CLUSTER[@]}" upgrade "${GIT_RELEASE}" "${CHART_DIR}" --namespace "${GIT_NAMESPACE}" --reuse-values \
+	--set gitAccelerator.networkPolicy.enabled=true >/dev/null
+probe_git() {
+	"${KUBECTL[@]}" run "$1" -n "${GIT_NAMESPACE}" --image=busybox:1.37 --restart=Never \
+		--labels="app.kubernetes.io/name=buildkite-operator,app.kubernetes.io/instance=${GIT_RELEASE},app.kubernetes.io/component=runner,buildkite.com/runner-pool=$2" \
+		--rm -i --quiet --command -- nc -z -w 5 "${GIT_NAME}" 443 2>&1 && echo reached || echo blocked
+}
+for _ in $(seq 1 6); do
+	blocked=$(probe_git git-off-probe git-off)
+	[[ "${blocked}" == *blocked ]] && break
+	sleep 2
+done
+[[ "${blocked}" == *blocked ]] || { echo "NetworkPolicy admitted an opted-out runner pool: ${blocked}" >&2; exit 1; }
+[[ "$(probe_git git-probe git)" == *reached ]] || { echo "NetworkPolicy blocked a runner pool using the accelerator" >&2; exit 1; }
+
+# With object storage, the hook generates a signing key, which upgrades keep,
+# and the accelerator tries the bucket. Its endpoint doesn't resolve, so
+# checkouts still work without it.
+"${KUBECTL[@]}" create secret generic git-s3-keys -n "${GIT_NAMESPACE}" \
+	--from-literal=AWS_ACCESS_KEY_ID=not-a-real-key --from-literal=AWS_SECRET_ACCESS_KEY=not-a-real-secret
+git_upgrade_s3() {
+	"${HELM_CLUSTER[@]}" upgrade "${GIT_RELEASE}" "${CHART_DIR}" --namespace "${GIT_NAMESPACE}" --reuse-values \
+		--set gitAccelerator.networkPolicy.enabled=false \
+		--set-string 'gitAccelerator.objectStorage.url=s3://cache?endpoint=s3.invalid' \
+		--set-string gitAccelerator.objectStorage.region=us-east-1 \
+		--set-string gitAccelerator.objectStorage.existingSecret.name=git-s3-keys >/dev/null
+	"${KUBECTL[@]}" rollout status daemonset/"${GIT_NAME}" -n "${GIT_NAMESPACE}" --timeout=3m
+}
+signing_key() {
+	"${KUBECTL[@]}" get secret "${GIT_NAME}-signing-key" -n "${GIT_NAMESPACE}" -o jsonpath='{.data.signing-key}' | base64 -d
+}
+git_upgrade_s3
+key=$(signing_key)
+[[ "$(base64 -d <<<"${key}" | wc -c)" -ge 32 ]] || { echo "The generated signing key is shorter than 32 bytes" >&2; exit 1; }
+git_upgrade_s3
+[[ "$(signing_key)" == "${key}" ]] || { echo "helm upgrade replaced the generated signing key" >&2; exit 1; }
+[[ "$(git_tls_cert)" == "${git_cert}" ]] || { echo "helm upgrade replaced the generated TLS certificate" >&2; exit 1; }
+output=$(in_git_agent env "${git_job_env[@]}" BUILDKITE_JOB_ID=s3 BUILDKITE_BUILD_PATH=/tmp/builds-s3 buildkite-agent bootstrap 2>&1) || {
+	echo "Checkout with an unreachable bucket failed" >&2
+	echo "${output}" >&2
+	exit 1
+}
+[[ "$(git_checkout_log "${output}")" == *"source=git-accelerator"* ]]
+git_logs=$("${KUBECTL[@]}" logs daemonset/"${GIT_NAME}" -n "${GIT_NAMESPACE}" -c git-accelerator)
+if ! grep '"msg":"mirror snapshot restore"' <<<"${git_logs}" >/dev/null; then
+	echo "Git Accelerator did not try to restore a snapshot from the bucket" >&2
+	echo "${git_logs}" >&2
+	exit 1
+fi
+
+# Uninstall removes the generated Secrets and the certificate ConfigMap.
+"${KUBECTL[@]}" delete pod git-checkout -n "${GIT_NAMESPACE}" --wait=false
+"${HELM_CLUSTER[@]}" uninstall "${GIT_RELEASE}" --namespace "${GIT_NAMESPACE}" --wait --timeout 2m
+for resource in "secret/${GIT_NAME}-tls" "secret/${GIT_NAME}-signing-key" "configmap/${GIT_NAME}-cert"; do
+	[[ -z "$("${KUBECTL[@]}" get "${resource}" -n "${GIT_NAMESPACE}" -o name --ignore-not-found)" ]] || {
+		echo "${resource} remained after uninstall" >&2
+		exit 1
+	}
+done
+[[ -n "$("${KUBECTL[@]}" get secret git-s3-keys -n "${GIT_NAMESPACE}" -o name --ignore-not-found)" ]] || {
+	echo "Uninstall deleted a Secret the chart doesn't own" >&2
 	exit 1
 }

@@ -78,6 +78,11 @@ if [ "${BUILDKITE_HOOKS_PATH:-}" = /opt/agent-hooks ]; then
 	set -- "$@" --volume /opt/agent-hooks:/opt/agent-hooks:ro
 fi
 
+# Git Accelerator's certificate, which the Docker daemon has at the same path.
+if [ -n "${GIT_ACCELERATOR_CERT_DIR:-}" ]; then
+	set -- "$@" --volume "$GIT_ACCELERATOR_CERT_DIR:$GIT_ACCELERATOR_CERT_DIR:ro"
+fi
+
 if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
 	set -- "$@" --cpu-period 100000 \
 		--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))"

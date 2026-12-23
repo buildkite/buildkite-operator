@@ -1,9 +1,10 @@
 # Runner pools on dedicated, tainted EKS node groups, with one OCI
-# Accelerator on each Sysbox and Kata runner node in a DaemonSet that follows
-# those pools' node groups. The accelerators share cached content through an
-# S3 bucket with credentials from an IRSA-annotated ServiceAccount. Runners use
-# the accelerator on their own node. Run `make helm-examples` after changing
-# this file or the chart to update rendered.yaml and NOTES.txt.
+# Accelerator on each Sysbox and Kata runner node and one Git Accelerator on
+# every runner node, in DaemonSets that follow those pools' node groups. The
+# accelerators share cached content through S3 buckets with credentials from
+# IRSA-annotated ServiceAccounts, and the Git Accelerator generates its signing
+# key. Runners use the accelerators on their own node. Run `make helm-examples`
+# after changing this file or the chart to update rendered.yaml and NOTES.txt.
 agentToken:
   existingSecret:
     name: buildkite-agent-token
@@ -30,6 +31,16 @@ defaults:
     - key: buildkite.com/runners
       operator: Exists
       effect: NoSchedule
+
+gitAccelerator:
+  enabled: true
+  objectStorage:
+    url: s3://ci-git-cache/git-accelerator
+    region: us-east-1
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/git-accelerator-cache
 
 runnerPools:
   linux:

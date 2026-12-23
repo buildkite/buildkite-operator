@@ -24,3 +24,13 @@ Accelerator replicas: 2. Each StatefulSet Pod has an ephemeral cache, and replac
 Peering and object storage are disabled, so each accelerator Pod fills its cache independently from origin, even if another one has the content.
 
 The chart generated the accelerator's CA in Secret buildkite-buildkite-operator-oci-accelerator-ca, and runners trust its certificate in ConfigMap buildkite-buildkite-operator-oci-accelerator-ca-cert. Both are deleted on uninstall. To rotate the CA, delete the Secret and run helm upgrade, then restart the accelerator StatefulSet and those runner pools' Deployments.
+
+docker, docker-builds, linux check out repositories on github.com through Git Accelerator, which runs on every node its nodeSelector and tolerations allow. Agents need v4.18.0 or later, and Git 2.31 or later wherever checkouts run. Agents fall back to the Git host when the accelerator can't serve a checkout:
+
+  kubectl logs daemonset/buildkite-buildkite-operator-git-accelerator -n buildkite
+
+Object storage is disabled, so each accelerator Pod fetches every repository from the Git host when it first serves it.
+
+The chart generated the accelerator's TLS certificate in Secret buildkite-buildkite-operator-git-accelerator-tls, and runners trust it through ConfigMap buildkite-buildkite-operator-git-accelerator-cert. To rotate it, delete the Secret, run helm upgrade, then restart the accelerator DaemonSet:
+
+  kubectl rollout restart daemonset/buildkite-buildkite-operator-git-accelerator -n buildkite

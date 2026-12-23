@@ -32,6 +32,9 @@ rounding up to match du -k. A disk-backed emptyDir's limit is not visible to df.
 {{- $stepImages := and $docker $r.docker.stepImages }}
 {{- $stepImageScript := "/opt/step-image/step-image.sh" }}
 {{- $accelerated := include "buildkite-operator.usesOciAccelerator" (dict "root" $ "settings" $r) }}
+{{- $gitAccelerated := include "buildkite-operator.usesGitAccelerator" (dict "root" $ "settings" $r) }}
+{{- $gitAcceleratorEnv := include "buildkite-operator.gitAcceleratorAgentEnv" $ | fromJson }}
+{{- $gitAcceleratorCertDir := include "buildkite-operator.gitAcceleratorCertDir" $ }}
 {{- $registryCredentials := include "buildkite-operator.registryCredentialsEnabled" $ }}
 {{- $dockerConfig := include "buildkite-operator.dockerConfigPath" $ }}
 ---
@@ -203,6 +206,13 @@ spec:
               mountPath: /etc/ssl/oci-accelerator-certs
               readOnly: true
             {{- end }}
+            {{- if $gitAccelerated }}
+            # Containers the daemon runs bind-mount this: ephemeral agents and
+            # step image containers, which check out builds.
+            - name: git-accelerator-cert
+              mountPath: {{ $gitAcceleratorCertDir }}
+              readOnly: true
+            {{- end }}
       {{- end }}
       containers:
         {{- if $supervised }}
@@ -253,6 +263,14 @@ spec:
               value: {{ $stepImageScript }}
             - name: DEFAULT_STEP_IMAGE
               value: {{ $r.docker.defaultStepImage | quote }}
+            {{- end }}
+            {{- if $gitAccelerated }}
+            # The supervisor gives each agent these without the prefix, and
+            # bind-mounts the certificate directory from the Docker daemon.
+            {{- range $key := keys $gitAcceleratorEnv | sortAlpha }}
+            - name: AGENT_ENV_{{ $key }}
+              value: {{ get $gitAcceleratorEnv $key | quote }}
+            {{- end }}
             {{- end }}
           ports:
             - name: health
@@ -360,6 +378,15 @@ spec:
             - name: BUILDKITE_JOB_CONTEXT_DIR
               value: /buildkite/job-context
             {{- end }}
+            {{- if $gitAccelerated }}
+            # Checks out through Git Accelerator, trusting its certificate and
+            # bypassing any job proxy for it. A job that sets its own
+            # GIT_CONFIG_COUNT or GIT_SSL_CAINFO checks out from the Git host.
+            {{- range $key := keys $gitAcceleratorEnv | sortAlpha }}
+            - name: {{ $key }}
+              value: {{ get $gitAcceleratorEnv $key | quote }}
+            {{- end }}
+            {{- end }}
           ports:
             - name: health
               containerPort: 8080
@@ -373,7 +400,7 @@ spec:
             privileged: false
           resources:
             {{- toYaml $r.resources | nindent 12 }}
-          {{- if or $docker $agentLoop $r.hooksConfigMap }}
+          {{- if or $docker $agentLoop $r.hooksConfigMap $gitAccelerated }}
           volumeMounts:
             {{- if $r.hooksConfigMap }}
             - name: agent-hooks
@@ -396,6 +423,11 @@ spec:
             {{- if $agentLoop }}
             - name: ephemeral-agent-scripts
               mountPath: /opt/ephemeral-agent
+              readOnly: true
+            {{- end }}
+            {{- if $gitAccelerated }}
+            - name: git-accelerator-cert
+              mountPath: {{ $gitAcceleratorCertDir }}
               readOnly: true
             {{- end }}
           {{- end }}
@@ -475,6 +507,15 @@ spec:
         - name: oci-accelerator-ca
           configMap:
             name: {{ include "buildkite-operator.ociAcceleratorCACertName" $ | quote }}
+        {{- end }}
+        {{- if $gitAccelerated }}
+        # Git Accelerator's TLS certificate, which GIT_CONFIG trusts for it.
+        - name: git-accelerator-cert
+          configMap:
+            name: {{ include "buildkite-operator.gitAcceleratorCertName" $ | quote }}
+            items:
+              - key: tls.crt
+                path: ca.crt
         {{- end }}
         {{- if $stepImages }}
         # step-image.sh to run each job in its step's image.
