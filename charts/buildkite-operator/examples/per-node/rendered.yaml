@@ -487,6 +487,14 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: experiments.buildkite.com/runtime
+                    operator: In
+                    values: [sysbox]
       tolerations:
         - effect: NoSchedule
           key: experiments.buildkite.com/runtime
@@ -1759,6 +1767,14 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: experiments.buildkite.com/runtime
+                    operator: In
+                    values: [sysbox]
       tolerations:
         - effect: NoSchedule
           key: experiments.buildkite.com/runtime
@@ -1888,6 +1904,14 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: experiments.buildkite.com/runtime
+                    operator: In
+                    values: [sysbox]
       tolerations:
         - effect: NoSchedule
           key: experiments.buildkite.com/runtime

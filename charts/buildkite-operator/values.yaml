@@ -464,7 +464,9 @@ gitAccelerator:
     enabled: true
 
   # The chart adds tolerations for its kata and sysbox taints when those
-  # pools use the accelerator.
+  # pools use the accelerator. When only kata and sysbox pools use it and
+  # nodeSelector is empty, it runs only on their runtime's nodes. Otherwise it
+  # runs on every node nodeSelector allows.
   nodeSelector: {}
   tolerations: []
 

@@ -642,7 +642,8 @@ See [Git checkout caching](../README.md#git-checkout-caching). With
 
 - A DaemonSet running one accelerator on every node that `nodeSelector` and
   `tolerations` allow. When `kata` or `sysbox` pools use it, the chart adds
-  their taints to `tolerations`.
+  their taints to `tolerations`. When only those pools use it and
+  `nodeSelector` is empty, node affinity limits it to their runtimes' nodes.
 - A ClusterIP Service on port 443 with `trafficDistribution: PreferSameNode`,
   so each runner uses the accelerator on its own node, then one in its zone,
   then any ready one.
@@ -667,7 +668,7 @@ See [Git checkout caching](../README.md#git-checkout-caching). With
 | `gitAccelerator.storage.size` | (default `20Gi`) Size of each node's `emptyDir`, also requested as `ephemeral-storage`. |
 | `gitAccelerator.extraEnv` | (default `{}`) Extra `GIT_ACCELERATOR_*` settings. The chart rejects ones it manages. |
 | `gitAccelerator.networkPolicy.enabled` | (default `true`) Create the NetworkPolicy. |
-| `gitAccelerator.nodeSelector` | (default `{}`) Nodes to run the accelerator on. |
+| `gitAccelerator.nodeSelector` | (default `{}`) Nodes to run the accelerator on. Empty uses the `kata` and `sysbox` runtime labels when only those pools use it, or every node otherwise. |
 | `gitAccelerator.tolerations` | (default `[]`) Tolerations added to the chart's own. |
 | `gitAccelerator.rollingUpdate.maxUnavailable` | (default `10%`) Accelerator Pods an update replaces at once. |
 | `gitAccelerator.resources` | (default 250m CPU and 512Mi memory requested, memory limited to 4Gi) Resources for each accelerator Pod. |

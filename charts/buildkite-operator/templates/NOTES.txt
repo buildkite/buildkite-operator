@@ -90,7 +90,7 @@ ociAccelerator.enabled is true, but no dind, kata or sysbox runner pool uses it,
 {{- if $gitAccelerated }}
 {{- $name := include "buildkite-operator.gitAcceleratorName" . }}
 
-{{ join ", " $gitAccelerated }} check out repositories on {{ join ", " .Values.gitAccelerator.hosts }} through Git Accelerator, which runs on every node its nodeSelector and tolerations allow. Agents need v4.18.0 or later, and Git 2.31 or later wherever checkouts run. Agents fall back to the Git host when the accelerator can't serve a checkout:
+{{ join ", " $gitAccelerated }} check out repositories on {{ join ", " .Values.gitAccelerator.hosts }} through Git Accelerator, which runs on {{ if contains "nodeAffinity" (include "buildkite-operator.gitAcceleratorPlacement" .) }}only the {{ include "buildkite-operator.gitAcceleratorRuntimes" . | fromJsonArray | sortAlpha | join " and " }} nodes those pools use{{ else }}every node its nodeSelector and tolerations allow{{ end }}. Agents need v4.18.0 or later, and Git 2.31 or later wherever checkouts run. Agents fall back to the Git host when the accelerator can't serve a checkout:
 
   kubectl logs daemonset/{{ $name }} -n {{ .Release.Namespace }}
 {{- if .Values.gitAccelerator.objectStorage.url }}

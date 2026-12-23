@@ -867,6 +867,11 @@ assert_contains "${git_ds}" 'image: "buildkite/git-accelerator:v0.3.0@sha256:75c
 assert_contains "${git_ds}" $'GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL\n              value: "'"${git_url}"'"'
 assert_contains "${git_ds}" $'GIT_ACCELERATOR_PUBLIC_ORIGINS\n              value: "github.com"'
 assert_contains "${git_ds}" $'tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata\n      containers:'
+# A standard pool can run on any node, so the accelerator stays on every node.
+if [[ "${git_ds}" == *"affinity:"* || "${git_ds}" == *"nodeSelector:"* ]]; then
+	echo "Git Accelerator was restricted to some nodes with a standard pool using it" >&2
+	exit 1
+fi
 assert_contains "${git_ds}" $'limits:\n              memory: 4Gi\n            requests:\n              cpu: 250m\n              ephemeral-storage: 20Gi\n              memory: 512Mi'
 assert_contains "${git_ds}" "maxUnavailable: 10%"
 # Without object storage, the accelerator has no signing key or bucket.
@@ -912,6 +917,21 @@ if [[ "$(document "${git_own_key}" Job test-buildkite-operator-git-accelerator-c
 	"$(document "${git_own_key}" Job test-buildkite-operator-git-accelerator-delete)" == *"SIGNING_SECRET"* ||
 	"$(document "${git_own_key}" Role test-buildkite-operator-git-accelerator-hook)" == *"shared-key"* ]]; then
 	echo "The secrets hook could create or delete a supplied signing key" >&2
+	exit 1
+fi
+
+# With only kata and sysbox pools using it, the accelerator and its hooks run
+# on those runtimes' nodes. An explicit nodeSelector replaces that.
+runtime_affinity=$'affinity:\n        nodeAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            nodeSelectorTerms:\n              - matchExpressions:\n                  - key: experiments.buildkite.com/runtime\n                    operator: In\n                    values: [kata]\n              - matchExpressions:\n                  - key: experiments.buildkite.com/runtime\n                    operator: In\n                    values: [sysbox]\n      tolerations:'
+git_sandboxed_args=("${git_args[@]}" --set runnerPools.linux.gitAccelerator=false
+	--set-string runnerPools.sysbox.queue=sysbox --set-string runnerPools.sysbox.runtime=sysbox --set runnerPools.sysbox.maxReplicas=1)
+git_sandboxed=$(render "${git_sandboxed_args[@]}")
+assert_contains "$(document "${git_sandboxed}" DaemonSet test-buildkite-operator-git-accelerator)" "${runtime_affinity}"
+assert_contains "$(document "${git_sandboxed}" Job test-buildkite-operator-git-accelerator-create)" "${runtime_affinity}"
+git_pinned=$(document "$(render "${git_sandboxed_args[@]}" --set-string gitAccelerator.nodeSelector.pool=ci)" DaemonSet test-buildkite-operator-git-accelerator)
+assert_contains "${git_pinned}" $'nodeSelector:\n        pool: ci\n      tolerations:'
+if [[ "${git_pinned}" == *"affinity:"* ]]; then
+	echo "Git Accelerator combined runtime affinity with an explicit nodeSelector" >&2
 	exit 1
 fi
 

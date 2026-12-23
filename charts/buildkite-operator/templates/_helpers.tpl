@@ -237,18 +237,43 @@ The accelerator Pods' ServiceAccount, or empty for the namespace's default.
 {{- end }}
 
 {{/*
-Tolerations for Git Accelerator Pods: the user's, plus the chart's kata and
-sysbox taints when those pools use the accelerator, as a JSON list.
+Scheduling fields for Git Accelerator Pods, which run where those runners can:
+- tolerations: the user's, plus the chart's kata and sysbox taints when those
+  pools use the accelerator.
+- With no nodeSelector and only kata and sysbox pools using it, node affinity
+  for their runtime labels. Standard and dind runners can run on any node, so
+  any such pool keeps the accelerator on every node.
 */}}
-{{- define "buildkite-operator.gitAcceleratorTolerations" -}}
+{{- define "buildkite-operator.gitAcceleratorPlacement" -}}
+{{- $accelerator := .Values.gitAccelerator }}
 {{- $runtimes := include "buildkite-operator.gitAcceleratorRuntimes" . | fromJsonArray }}
-{{- $tolerations := .Values.gitAccelerator.tolerations }}
+{{- $runtimeLabels := list }}
+{{- $tolerations := $accelerator.tolerations }}
 {{- range $runtime := list "kata" "sysbox" }}
 {{- if has $runtime $runtimes }}
+{{- $runtimeLabels = append $runtimeLabels $runtime }}
 {{- $tolerations = append $tolerations (dict "key" "experiments.buildkite.com/runtime" "operator" "Equal" "value" $runtime "effect" "NoSchedule") }}
 {{- end }}
 {{- end }}
-{{- toJson $tolerations }}
+{{- if $accelerator.nodeSelector }}
+nodeSelector:
+  {{- toYaml $accelerator.nodeSelector | nindent 2 }}
+{{- else if eq (len $runtimeLabels) (len $runtimes) }}
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        {{- range $runtimeLabels }}
+        - matchExpressions:
+            - key: experiments.buildkite.com/runtime
+              operator: In
+              values: [{{ . }}]
+        {{- end }}
+{{- end }}
+{{- with $tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- end }}
 
 {{/*

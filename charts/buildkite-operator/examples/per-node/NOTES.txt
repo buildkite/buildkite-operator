@@ -18,7 +18,7 @@ Accelerator Pods share cached content through s3://ci-image-cache/oci-accelerato
 
 The chart generated the accelerator's CA in Secret buildkite-buildkite-operator-oci-accelerator-ca, and runners trust its certificate in ConfigMap buildkite-buildkite-operator-oci-accelerator-ca-cert. Both are deleted on uninstall. To rotate the CA, delete the Secret and run helm upgrade, then restart the accelerator DaemonSet and those runner pools' Deployments.
 
-docker-builds check out repositories on github.com through Git Accelerator, which runs on every node its nodeSelector and tolerations allow. Agents need v4.18.0 or later, and Git 2.31 or later wherever checkouts run. Agents fall back to the Git host when the accelerator can't serve a checkout:
+docker-builds check out repositories on github.com through Git Accelerator, which runs on only the sysbox nodes those pools use. Agents need v4.18.0 or later, and Git 2.31 or later wherever checkouts run. Agents fall back to the Git host when the accelerator can't serve a checkout:
 
   kubectl logs daemonset/buildkite-buildkite-operator-git-accelerator -n buildkite
 

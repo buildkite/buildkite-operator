@@ -782,9 +782,10 @@ from the Git host the first time it serves it.
 
 ### Placement
 
-The accelerator runs on every node that `gitAccelerator.nodeSelector` and
-`tolerations` allow. Runners use the accelerator on their own node, so place it
-on the nodes your runner pools use:
+Runners use the accelerator on their own node. When only `kata` and `sysbox`
+pools use it, it runs on just those runtimes' nodes. Otherwise it runs on every
+node that `gitAccelerator.nodeSelector` and `tolerations` allow, so place it on
+the nodes your runner pools use:
 
 ```yaml
 gitAccelerator:
@@ -793,14 +794,16 @@ gitAccelerator:
     node.example.com/pool: buildkite-runners
 ```
 
-- Without `nodeSelector`, every node runs one, including nodes that never run
-  builds, each requesting `storage.size` of disk, 250m CPU and 512Mi memory.
+- Without `nodeSelector`, a release with `standard` or `dind` pools runs one on
+  every node, including nodes that never run builds. Each requests
+  `storage.size` of disk, 250m CPU and 512Mi memory.
 - A node without `storage.size` of free disk leaves its Pod Pending, so
   `kubectl rollout status` and `helm upgrade --wait` never finish.
 - The disk it requests comes out of what runner Pods on that node can use.
   Size nodes for both, or lower `storage.size`.
 - The chart tolerates its `kata` and `sysbox` taints when those pools use the
-  accelerator.
+  accelerator. Setting `nodeSelector` replaces the placement it derives from
+  them.
 - The accelerator holds its TLS key, and with object storage the bucket's
   credentials, so keep it off `dind` nodes where you can. Their runners then
   use other nodes' accelerators.
