@@ -64,6 +64,32 @@ spec:
         - {key: experiments.buildkite.com/runtime, operator: Equal, value: sysbox, effect: NoSchedule}
 ```
 
+### Dedicated runner nodes
+
+Runner Pods request their jobs' disk and compute, so a node group of their
+own keeps them from competing with other workloads. Most node groups already
+carry a label naming them, which `nodeSelector` can use:
+
+| Node group | Label |
+| --- | --- |
+| [EKS managed node group](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html) | `eks.amazonaws.com/nodegroup=<name>` |
+| [GKE node pool](https://cloud.google.com/kubernetes-engine/docs/concepts/node-pools) | `cloud.google.com/gke-nodepool=<name>` |
+| [AKS node pool](https://learn.microsoft.com/en-us/azure/aks/create-node-pools) | `kubernetes.azure.com/agentpool=<name>` |
+| [Karpenter NodePool](https://karpenter.sh/docs/concepts/nodepools/) | `karpenter.sh/nodepool=<name>` |
+
+To keep other workloads off the group, taint its nodes, for example
+`buildkite.com/runners=true:NoSchedule`, and add the toleration to
+`defaults.tolerations`. Each provider sets taints in its node group
+configuration, and they apply to nodes the group adds later:
+
+- DaemonSets that every node needs, such as the network plugin and log
+  collectors, must tolerate the taint. Most tolerate every taint already.
+- Kata and Sysbox nodes need the runtime label and taint from
+  [Installing Kata and Sysbox](#installing-kata-and-sysbox), usually in their
+  own node groups.
+- Put `dind` pools in a node group of their own, without the accelerator.
+  See [OCI Accelerator CA](#oci-accelerator-ca).
+
 ### Custom agent images
 
 If you replace the agent `image`, check that it still has what the chart's
@@ -489,8 +515,18 @@ docs for how peering works and its limits.
 #### Per-node accelerators
 
 With `ociAccelerator.perNode`, a DaemonSet runs one accelerator on every node
-that `nodeSelector` and `tolerations` allow. See
+that the runner pools using it can run on. See
 [Per-node accelerators](../README.md#per-node-accelerators).
+
+The chart places the DaemonSet from those pools' node selectors, including the
+`kata` and `sysbox` runtime labels:
+
+- A required node affinity has one term per distinct node selector, so a node
+  matching any pool's selector runs an accelerator.
+- The DaemonSet tolerates every taint those pools tolerate, plus
+  `ociAccelerator.tolerations`.
+- `ociAccelerator.nodeSelector` replaces the affinity, and so does any of
+  those pools having no node selector, which leaves every node eligible.
 
 The accelerator Service sets `trafficDistribution` to `PreferSameNode`, and
 runner Pods use the same Service URL as with a StatefulSet:
@@ -623,7 +659,7 @@ The CA's private key stays off runner Pods:
 - The private key is mounted only in the accelerator, and held briefly by the
   hook Job that generates or copies it.
 - The hook Jobs that generate, copy and delete the CA use the accelerator's
-  `nodeSelector` and `tolerations`.
+  node placement.
 - Without the [deletion-cost admission policy](#deletion-cost-admission-policy),
   an escaped job could instead use a runner Pod's token to change the
   accelerator Pod's image.

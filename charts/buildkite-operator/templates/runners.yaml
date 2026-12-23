@@ -92,23 +92,18 @@ spec:
       {{- end }}
       {{- if eq $r.runtime "kata" }}
       runtimeClassName: kata-qemu-runtime-rs
-      nodeSelector:
-        experiments.buildkite.com/runtime: kata
-      tolerations:
-        - key: experiments.buildkite.com/runtime
-          operator: Equal
-          value: kata
-          effect: NoSchedule
       {{- else if eq $r.runtime "sysbox" }}
       runtimeClassName: sysbox-runc
       hostUsers: false
+      {{- end }}
+      {{- $placement := include "buildkite-operator.runnerPlacement" $r | fromJson }}
+      {{- with $placement.nodeSelector }}
       nodeSelector:
-        experiments.buildkite.com/runtime: sysbox
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $placement.tolerations }}
       tolerations:
-        - key: experiments.buildkite.com/runtime
-          operator: Equal
-          value: sysbox
-          effect: NoSchedule
+        {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- if $docker }}
       initContainers:

@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   podSelector:
@@ -40,7 +40,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 automountServiceAccountToken: false
 
 ---
@@ -54,7 +54,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
   annotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/oci-accelerator-cache
@@ -71,7 +71,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 data:
   deletion_cost.py: |-
     """Prefer removing idle agents during scale-in (best effort, not a drain).
@@ -164,6 +164,378 @@ data:
     
 
 ---
+# Source: buildkite-operator-chart/templates/ephemeral-agent.yaml
+# supervisor.sh runs dind, kata and sysbox ephemeral agents; ephemeral-agent.sh
+# runs standard ones.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: buildkite-buildkite-operator-ephemeral-agent
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+data:
+  ephemeral-agent.sh: |-
+    #!/bin/sh
+    # Runs ephemeral agents for the standard runtime: each agent disconnects after
+    # one job, then this loop clears the workspace and starts a newly registered
+    # agent. The container itself keeps running, so the kubelet's restart backoff
+    # never applies. Only the build directory is reset, so cached plugins and the
+    # rest of the container's filesystem persist across jobs.
+    set -u
+    
+    base_name="${BUILDKITE_AGENT_NAME:?}"
+    build_path="${BUILDKITE_BUILD_PATH:?}"
+    plugins_path="${BUILDKITE_PLUGINS_PATH:?}"
+    stopping=0
+    agent_pid=""
+    
+    log() { printf 'ephemeral-agent: %s\n' "$*"; }
+    
+    # The kubelet signals only PID 1. The agent finishes its current job on the
+    # first SIGTERM but cancels it on a second, so forward exactly one.
+    shutdown() {
+    	if [ "$stopping" -eq 0 ] && [ -n "$agent_pid" ]; then
+    		log "Stopping agent"
+    		kill -TERM "$agent_pid" 2>/dev/null || true
+    	fi
+    	stopping=1
+    }
+    trap shutdown TERM INT
+    
+    # Waits in the background so a signal interrupts the shell's wait builtin.
+    pause() {
+    	sleep "$1" &
+    	wait $! || true
+    }
+    
+    # A fresh name per agent avoids colliding with the previous agent while
+    # Buildkite finishes disconnecting it.
+    random_suffix() {
+    	LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 4
+    }
+    
+    clean_workspace() {
+    	rm -rf "${build_path:?}"/* "$build_path"/.[!.]* "$build_path"/..?* || return 1
+    	# The agent looks for plugins under its own name. Only one agent uses this
+    	# cache at a time, so move it to the replacement's name.
+    	for cache in "$plugins_path/$base_name"-????; do
+    		[ -d "$cache" ] || continue
+    		[ "$cache" = "$plugins_path/$1" ] || mv -T "$cache" "$plugins_path/$1" || return 1
+    		break
+    	done
+    }
+    
+    while [ "$stopping" -eq 0 ]; do
+    	agent_name="${base_name}-$(random_suffix)"
+    	# A failure blocks the next agent so a job never starts on unclean state.
+    	if ! clean_workspace "$agent_name"; then
+    		log "Could not clean workspace; retrying"
+    		pause 5
+    		continue
+    	fi
+    
+    	log "Starting agent $agent_name"
+    	BUILDKITE_AGENT_NAME="$agent_name" /usr/local/bin/buildkite-agent start --disconnect-after-job &
+    	agent_pid=$!
+    	# A signal that arrived before agent_pid was set was not forwarded. The new
+    	# agent cannot have a job yet, so a second SIGTERM here would be harmless.
+    	if [ "$stopping" -eq 1 ]; then
+    		kill -TERM "$agent_pid" 2>/dev/null || true
+    	fi
+    
+    	# wait returns early when a signal arrives; keep waiting for the agent.
+    	while :; do
+    		wait "$agent_pid"
+    		status=$?
+    		if [ "$status" -gt 128 ] && kill -0 "$agent_pid" 2>/dev/null; then
+    			continue
+    		fi
+    		break
+    	done
+    	agent_pid=""
+    
+    	if [ "$stopping" -eq 1 ]; then
+    		break
+    	fi
+    	log "Agent exited with status $status"
+    	if [ "$status" -ne 0 ]; then
+    		# Avoid re-registering in a tight loop when the agent cannot start.
+    		pause 5
+    	fi
+    done
+    log "Stopped"
+    
+  supervisor.sh: |-
+    #!/bin/sh
+    # Runs each Buildkite job in a fresh agent container inside the Pod's Docker
+    # daemon. The agent exits after one job; the supervisor clears the job's state
+    # and starts a replacement. Image and build caches persist until Docker's data
+    # reaches the configured pruning threshold. Configured agent images are kept.
+    set -u
+    
+    agent_container="buildkite-agent"
+    stopping=0
+    log_pid=""
+    
+    log() { printf 'supervisor: %s\n' "$*"; }
+    
+    stop_log_follower() {
+    	if [ -n "$log_pid" ]; then
+    		kill "$log_pid" >/dev/null 2>&1 || true
+    		wait "$log_pid" >/dev/null 2>&1 || true
+    		log_pid=""
+    	fi
+    }
+    
+    shutdown() {
+    	trap - TERM INT
+    	stopping=1
+    	log "Stopping agent"
+    	stop_log_follower
+    	if docker info >/dev/null 2>&1; then
+    		# Leave time for the daemon to stop after the agent drains its job.
+    		timeout=$((TERMINATION_GRACE_PERIOD_SECONDS - 10))
+    		if [ "$timeout" -lt 0 ]; then
+    			timeout=0
+    		fi
+    		docker stop --time "$timeout" "$agent_container" >/dev/null 2>&1 || true
+    	fi
+    	exit 0
+    }
+    
+    trap shutdown TERM INT
+    
+    wait_for_docker() {
+    	while ! docker info >/dev/null 2>&1; do
+    		if [ "$stopping" -eq 1 ]; then
+    			return 1
+    		fi
+    		sleep 1
+    	done
+    }
+    
+    agent_running() {
+    	[ "$(docker inspect --format '{{.State.Running}}' "$agent_container" 2>/dev/null)" = "true" ]
+    }
+    
+    # A fresh name per agent avoids colliding with the previous agent while
+    # Buildkite finishes disconnecting it.
+    random_suffix() {
+    	LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 4
+    }
+    
+    docker_usage_kib() {
+    	usage=$(docker run --rm --pull never --network none --user 0 --read-only --entrypoint /bin/sh \
+    		--volume /var/lib/docker:/docker-data:ro "$AGENT_IMAGE" \
+    		-c 'du -skx /docker-data') || return 1
+    	usage=${usage%%[[:space:]]*}
+    	case "$usage" in ''|*[!0-9]*) return 1 ;; esac
+    	printf '%s\n' "$usage"
+    }
+    
+    # Remove job state every time, but keep image and build caches below the
+    # threshold. A cleanup failure blocks the next agent.
+    clean_job_state() {
+    	containers=$(docker ps --all --quiet) || return 1
+    	if [ -n "$containers" ]; then
+    		log "Removing $(printf '%s\n' "$containers" | wc -l | tr -d ' ') container(s)"
+    		# Docker's newline-separated IDs must be separate arguments.
+    		# shellcheck disable=SC2086
+    		docker rm --force --volumes $containers >/dev/null || return 1
+    	fi
+    	docker network prune --force >/dev/null || return 1
+    	docker volume prune --all --force >/dev/null || return 1
+    	# Clear the workspace except cached plugins, and measure Docker data in the
+    	# same root container.
+    	# A failed cleanup blocks startup; a failed measurement triggers pruning.
+    	# Stay on the data filesystem so du skips the helper's mounted rootfs.
+    	before=$(docker run --rm --pull never --network none --user 0 --entrypoint /bin/sh \
+    		--volume /buildkite:/buildkite --volume /var/lib/docker:/docker-data:ro "$AGENT_IMAGE" \
+    		-c 'for path in /buildkite/* /buildkite/.[!.]* /buildkite/..?*; do
+    				[ "$path" = /buildkite/plugins ] && continue
+    				rm -rf "$path" || exit 1
+    			done
+    			# The previous agent is gone. Move its cache to the new lookup path.
+    			for cache in "/buildkite/plugins/$1"-????; do
+    				[ -d "$cache" ] || continue
+    				[ "$cache" = "/buildkite/plugins/$2" ] || mv -T "$cache" "/buildkite/plugins/$2" || exit 1
+    				break
+    			done
+    			if usage=$(du -skx /docker-data); then
+    				printf "%s\n" "${usage%%[[:space:]]*}"
+    			else
+    				echo unknown
+    			fi' cleanup "$POD_NAME" "$1") || return 1
+    	log "Cleaned job state"
+    	case "$before" in
+    	''|*[!0-9]*)
+    		before=unknown
+    		log "Could not measure Docker data usage; pruning caches"
+    		;;
+    	*)
+    		log "Docker data uses ${before}KiB; prune threshold is ${DOCKER_PRUNE_THRESHOLD_KIB}KiB"
+    		if [ "$before" -lt "$DOCKER_PRUNE_THRESHOLD_KIB" ]; then
+    			return 0
+    		fi
+    		;;
+    	esac
+    	started=$(date +%s)
+    	# Stopped containers protect both configured images from pruning, including
+    	# the binary source when the agent runs in a separate runtime image. If
+    	# cleanup fails, the next attempt removes these with the other containers.
+    	keepers=""
+    	for image in "$AGENT_IMAGE" "${AGENT_RUNTIME_IMAGE:-}"; do
+    		[ -n "$image" ] || continue
+    		keeper=$(docker create --pull never --entrypoint /bin/sh "$image") || return 1
+    		keepers="$keepers $keeper"
+    	done
+    	docker image prune --all --force >/dev/null || return 1
+    	docker builder prune --all --force >/dev/null || return 1
+    	# shellcheck disable=SC2086
+    	docker rm --volumes $keepers >/dev/null || return 1
+    	if after=$(docker_usage_kib); then
+    		log "Pruned caches in $(($(date +%s) - started))s: ${before}KiB -> ${after}KiB"
+    		if [ "$after" -ge "$DOCKER_PRUNE_THRESHOLD_KIB" ]; then
+    			log "Warning: Docker data remains at or above the prune threshold; starting agent anyway"
+    		fi
+    	else
+    		log "Pruned caches in $(($(date +%s) - started))s; could not measure remaining Docker data usage"
+    	fi
+    }
+    
+    start_agent() {
+    	for image in "$AGENT_IMAGE" "${AGENT_RUNTIME_IMAGE:-}"; do
+    		[ -n "$image" ] || continue
+    		if ! docker image inspect "$image" >/dev/null 2>&1; then
+    			log "Pulling $image"
+    			docker pull --quiet "$image" >/dev/null || return 1
+    		fi
+    	done
+    
+    	agent_name="${POD_NAME}-$(random_suffix)"
+    	clean_job_state "$agent_name" || return 1
+    
+    	# With step images, each agent runs jobs through the step-image script,
+    	# which the Docker daemon's container has at the same path.
+    	set --
+    	if [ -n "${STEP_IMAGE_SCRIPT:-}" ]; then
+    		set -- --volume "${STEP_IMAGE_SCRIPT%/*}:${STEP_IMAGE_SCRIPT%/*}:ro" \
+    			--env "BUILDKITE_BOOTSTRAP_SCRIPT_PATH=/bin/sh $STEP_IMAGE_SCRIPT" \
+    			--env BUILDKITE_JOB_CONTEXT_DIR=/buildkite/job-context \
+    			--env DEFAULT_STEP_IMAGE
+    	fi
+    
+    	if [ -n "${BUILDKITE_HOOKS_PATH:-}" ]; then
+    		set -- "$@" --volume "$BUILDKITE_HOOKS_PATH:$BUILDKITE_HOOKS_PATH:ro" --env BUILDKITE_HOOKS_PATH
+    	fi
+    
+    	# The chart configures agents by setting AGENT_ENV_<name> on this
+    	# container, which each agent receives as <name>. Values may contain
+    	# newlines, so read each one by name rather than parsing the environment.
+    	for name in $(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^AGENT_ENV_[A-Za-z_][A-Za-z0-9_]*$/) print name }'); do
+    		eval "value=\${$name}"
+    		set -- "$@" --env "${name#AGENT_ENV_}=$value"
+    	done
+    
+    	if [ -n "${RUNNER_CPU_LIMIT_MILLICORES:-}" ]; then
+    		set -- "$@" --cpu-period 100000 \
+    			--cpu-quota "$((RUNNER_CPU_LIMIT_MILLICORES < 10 ? 1000 : RUNNER_CPU_LIMIT_MILLICORES * 100))" \
+    			--env RUNNER_CPU_LIMIT_MILLICORES
+    	fi
+    
+    	image="$AGENT_IMAGE"
+    	agent_binary=/usr/local/bin/buildkite-agent
+    	agent_command="$agent_binary"
+    	if [ -n "${AGENT_RUNTIME_IMAGE:-}" ]; then
+    		case "$(docker info --format '{{json .DriverStatus}}')" in
+    		*io.containerd.snapshotter.v1*) ;;
+    		*) log "agentRuntimeImage requires Docker's containerd image store"; return 1 ;;
+    		esac
+    		image="$AGENT_RUNTIME_IMAGE"
+    		agent_binary=/opt/buildkite-agent-source/usr/local/bin/buildkite-agent
+    		# Run the shared copy so the agent's BUILDKITE_BIN_PATH is also visible
+    		# to sibling containers: they do not inherit the source image mount.
+    		agent_command=/buildkite/bin/buildkite-agent
+    		set -- "$@" --mount "type=image,source=$AGENT_IMAGE,target=/opt/buildkite-agent-source,readonly"
+    	fi
+    
+    	log "Starting agent $agent_name"
+    	# DOCKER_CONFIG is at the same path in the Docker daemon's container, so
+    	# every agent shares the Pod's registry credentials and logins. The daemon
+    	# resolves bind-mount sources in that container, which shares only the
+    	# workspace with the agent, so jobs whose plugins mount the agent binary
+    	# (mount-buildkite-agent) find a copy there first on PATH.
+    	docker run --detach --pull never \
+    		--stop-signal SIGTERM \
+    		--name "$agent_container" \
+    		--hostname "$POD_NAME" \
+    		--publish 8080:8080 \
+    		--volume /var/run/docker.sock:/var/run/docker.sock \
+    		--volume /buildkite:/buildkite \
+    		--volume "$DOCKER_CONFIG:$DOCKER_CONFIG" \
+    		--env DOCKER_CONFIG \
+    		--entrypoint /bin/sh \
+    		--env BUILDKITE_AGENT_CONFIG=/dev/null \
+    		--env BUILDKITE_AGENT_TOKEN \
+    		--env "BUILDKITE_AGENT_NAME=$agent_name" \
+    		--env "BUILDKITE_AGENT_TAGS=$AGENT_TAGS" \
+    		--env BUILDKITE_AGENT_HEALTH_CHECK_ADDR=0.0.0.0:8080 \
+    		--env BUILDKITE_BUILD_PATH=/buildkite/builds \
+    		--env BUILDKITE_PLUGINS_PATH=/buildkite/plugins \
+    		--env BUILDKITE_SOCKETS_PATH=/buildkite/sockets \
+    		--env DOCKER_HOST=unix:///var/run/docker.sock \
+    		"$@" \
+    		"$image" -c 'mkdir -p /buildkite/bin &&
+    			cp "$1" /buildkite/bin/buildkite-agent &&
+    			export PATH="/buildkite/bin:$PATH" &&
+    			exec "$2" start --disconnect-after-job' agent "$agent_binary" "$agent_command" >/dev/null
+    }
+    
+    follow_agent_logs() {
+    	if [ "$1" = "adopted" ]; then
+    		docker logs --tail 0 --follow "$agent_container" &
+    	else
+    		docker logs --follow "$agent_container" &
+    	fi
+    	log_pid=$!
+    }
+    
+    while [ "$stopping" -eq 0 ]; do
+    	wait_for_docker || break
+    
+    	if agent_running; then
+    		log "Adopting running agent"
+    		follow_agent_logs adopted
+    	elif start_agent; then
+    		follow_agent_logs new
+    	else
+    		log "Could not start agent; retrying"
+    		sleep 5
+    		continue
+    	fi
+    
+    	# Wait in the background so SIGTERM interrupts the shell's wait builtin.
+    	docker wait "$agent_container" >/dev/null 2>&1 &
+    	wait $! || true
+    	stop_log_follower
+    
+    	if [ "$stopping" -eq 1 ]; then
+    		break
+    	fi
+    	status=$(docker inspect --format '{{.State.ExitCode}}' "$agent_container" 2>/dev/null || echo unknown)
+    	log "Agent exited with status $status"
+    	if [ "$status" != "0" ]; then
+    		# Avoid re-registering in a tight loop when the agent cannot start.
+    		sleep 5
+    	fi
+    done
+    
+
+---
 # Source: buildkite-operator-chart/templates/step-image.yaml
 # The agent's bootstrap-script on dind, kata and sysbox runners, which runs
 # steps that set image: in that image.
@@ -176,7 +548,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 data:
   step-image.sh: |-
     #!/bin/sh
@@ -300,7 +672,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -317,7 +689,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -338,7 +710,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   type: ClusterIP
@@ -366,7 +738,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator
 spec:
   selector:
@@ -380,7 +752,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.2
+        helm.sh/chart: buildkite-operator-chart-0.32.0
         app.kubernetes.io/component: oci-accelerator
     spec:
       serviceAccountName: buildkite-buildkite-operator-oci-accelerator
@@ -396,13 +768,41 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      nodeSelector:
-        experiments.buildkite.com/runtime: sysbox
+      # Only nodes a runner pool using the accelerator can run on.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                - key: eks.amazonaws.com/nodegroup
+                  operator: In
+                  values:
+                  - buildkite-sysbox
+                - key: experiments.buildkite.com/runtime
+                  operator: In
+                  values:
+                  - sysbox
+              - matchExpressions:
+                - key: eks.amazonaws.com/nodegroup
+                  operator: In
+                  values:
+                  - buildkite-kata
+                - key: experiments.buildkite.com/runtime
+                  operator: In
+                  values:
+                  - kata
       tolerations:
+        - effect: NoSchedule
+          key: buildkite.com/runners
+          operator: Exists
         - effect: NoSchedule
           key: experiments.buildkite.com/runtime
           operator: Equal
           value: sysbox
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
+          operator: Equal
+          value: kata
       initContainers:
         # OCI Accelerator requires private, non-symlink state directories owned
         # by its user, which Secret and volume mounts do not provide directly.
@@ -535,7 +935,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: runner
     buildkite.com/runner-pool: "docker-builds"
 spec:
@@ -556,7 +956,7 @@ spec:
         app.kubernetes.io/name: buildkite-operator
         app.kubernetes.io/instance: buildkite
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: buildkite-operator-chart-0.31.2
+        helm.sh/chart: buildkite-operator-chart-0.32.0
         app.kubernetes.io/component: runner
         buildkite.com/runner-pool: "docker-builds"
       annotations:
@@ -572,12 +972,16 @@ spec:
       runtimeClassName: sysbox-runc
       hostUsers: false
       nodeSelector:
+        eks.amazonaws.com/nodegroup: buildkite-sysbox
         experiments.buildkite.com/runtime: sysbox
       tolerations:
-        - key: experiments.buildkite.com/runtime
+        - effect: NoSchedule
+          key: buildkite.com/runners
+          operator: Exists
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
           operator: Equal
           value: sysbox
-          effect: NoSchedule
       initContainers:
         # Run the Docker daemon for jobs as a native sidecar started before the agent.
         - name: dockerd
@@ -802,6 +1206,428 @@ spec:
                       path: ca.crt
 
 ---
+# Source: buildkite-operator-chart/templates/runners.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buildkite-linux
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: runner
+    buildkite.com/runner-pool: "linux"
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: buildkite-operator
+      app.kubernetes.io/instance: buildkite
+      app.kubernetes.io/component: runner
+      buildkite.com/runner-pool: "linux"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buildkite-operator
+        app.kubernetes.io/instance: buildkite
+        app.kubernetes.io/managed-by: Helm
+        helm.sh/chart: buildkite-operator-chart-0.32.0
+        app.kubernetes.io/component: runner
+        buildkite.com/runner-pool: "linux"
+      annotations:
+        # Treat agents as busy until the sidecar observes that they are idle.
+        controller.kubernetes.io/pod-deletion-cost: "100"
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        checksum/deletion-cost: d934da1013c51e1f0566d497e55f022b8670b9d85b56dc473a2096d77f28bf2e
+    spec:
+      serviceAccountName: buildkite-buildkite-operator-deletion-cost
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 3600
+      nodeSelector:
+        eks.amazonaws.com/nodegroup: buildkite-runners
+      tolerations:
+        - effect: NoSchedule
+          key: buildkite.com/runners
+          operator: Exists
+      containers:
+        # Run the Buildkite agent, which takes jobs from the pool's queue.
+        - name: agent
+          image: "buildkite/agent:4"
+          imagePullPolicy: Always
+          command: ["/usr/local/bin/buildkite-agent"]
+          args: ["start"]
+          env:
+            # Ignore the agent image's config file, so these variables configure it.
+            - name: BUILDKITE_AGENT_CONFIG
+              value: /dev/null
+            # Auth token to register with Buildkite.
+            - name: BUILDKITE_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: "buildkite-agent-token"
+                  key: "token"
+            # Names the agent after its Pod, so each agent maps to one Pod.
+            - name: BUILDKITE_AGENT_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # `queue=` routes the pool's jobs here. `runtime=` shows how they run.
+            - name: BUILDKITE_AGENT_TAGS
+              value: "queue=linux,runtime=standard"
+            # Serves the readiness probe and the deletion-cost sidecar's checks.
+            - name: BUILDKITE_AGENT_HEALTH_CHECK_ADDR
+              value: 0.0.0.0:8080
+            # The agent checks out builds here. It won't start without a build path.
+            - name: BUILDKITE_BUILD_PATH
+              value: /buildkite/builds
+            # The agent cannot check out plugins without a plugins path.
+            - name: BUILDKITE_PLUGINS_PATH
+              value: /buildkite/plugins
+          ports:
+            - name: health
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /agent/1
+              port: health
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+          resources:
+            {}
+        # Increase Pod deletion cost if the agent is busy, so scale-in prefers idle Pods.
+        - name: deletion-cost
+          image: "python:3.12.14-alpine3.24@sha256:4c47124a8391cb7a9f571164147d154777cf012a4ece5f86097130d7a4478111"
+          imagePullPolicy: IfNotPresent
+          # As PID 1, Python ignores SIGTERM until its handler is installed, so a
+          # Pod removed during startup would wait out the full grace period.
+          command:
+            - /bin/sh
+            - -c
+            - trap 'exit 0' TERM; python3 -u /opt/deletion-cost/deletion_cost.py & wait $!
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts:
+            - name: deletion-cost-code
+              mountPath: /opt/deletion-cost
+              readOnly: true
+            - name: deletion-cost-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        # The deletion-cost sidecar's script.
+        - name: deletion-cost-code
+          configMap:
+            name: buildkite-buildkite-operator-deletion-cost
+        # API token for the deletion-cost sidecar only.
+        - name: deletion-cost-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+
+---
+# Source: buildkite-operator-chart/templates/runners.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buildkite-untrusted
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    app.kubernetes.io/component: runner
+    buildkite.com/runner-pool: "untrusted"
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: buildkite-operator
+      app.kubernetes.io/instance: buildkite
+      app.kubernetes.io/component: runner
+      buildkite.com/runner-pool: "untrusted"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buildkite-operator
+        app.kubernetes.io/instance: buildkite
+        app.kubernetes.io/managed-by: Helm
+        helm.sh/chart: buildkite-operator-chart-0.32.0
+        app.kubernetes.io/component: runner
+        buildkite.com/runner-pool: "untrusted"
+      annotations:
+        # Treat agents as busy until the sidecar observes that they are idle.
+        controller.kubernetes.io/pod-deletion-cost: "100"
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        checksum/deletion-cost: d934da1013c51e1f0566d497e55f022b8670b9d85b56dc473a2096d77f28bf2e
+        checksum/supervisor: a7227123548619e54aa21d0cdce4e4a21af9932ea8b64b22ad10509d3789562c
+        checksum/step-image: c9204ce42db95fd502329c7d2204a3853c9e9c7fcd512e9be345c62d6f21970a
+    spec:
+      serviceAccountName: buildkite-buildkite-operator-deletion-cost
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 3600
+      runtimeClassName: kata-qemu-runtime-rs
+      nodeSelector:
+        eks.amazonaws.com/nodegroup: buildkite-kata
+        experiments.buildkite.com/runtime: kata
+      tolerations:
+        - effect: NoSchedule
+          key: buildkite.com/runners
+          operator: Exists
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
+          operator: Equal
+          value: kata
+      initContainers:
+        # Run the Docker daemon for jobs as a native sidecar started before the agent.
+        - name: dockerd
+          image: "docker:29.7.2-dind"
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          args:
+            - dockerd
+            - --host=unix:///var/run/docker.sock
+            - --https-proxy=http://buildkite-buildkite-operator-oci-accelerator.buildkite.svc:5128
+          env:
+            - name: DOCKER_HOST
+              value: unix:///var/run/docker.sock
+            # Trusts OCI Accelerator's CA for every host. See
+            # "OCI Accelerator CA" in docs/appendices.md.
+            - name: SSL_CERT_DIR
+              value: /etc/ssl/certs:/etc/ssl/oci-accelerator-certs
+          securityContext:
+            privileged: true
+          startupProbe:
+            exec:
+              command: [docker, info]
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 90
+          readinessProbe:
+            exec:
+              command: [docker, info]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            limits:
+              cpu: "4"
+              ephemeral-storage: 50Gi
+              memory: 8Gi
+            requests:
+              cpu: "2"
+              ephemeral-storage: 15Gi
+              memory: 4Gi
+          volumeMounts:
+            - name: dockerd-data
+              mountPath: /var/lib/docker
+            - name: dockerd-run
+              mountPath: /var/run
+            - name: workspace
+              mountPath: /buildkite
+            - name: docker-config
+              mountPath: /etc/buildkite-agent/docker
+            # The supervisor bind-mounts this into each agent container.
+            - name: step-image
+              mountPath: /opt/step-image
+              readOnly: true
+            - name: oci-accelerator-ca
+              mountPath: /etc/ssl/oci-accelerator-certs
+              readOnly: true
+      containers:
+        # Start a fresh agent container in the daemon for each job.
+        - name: supervisor
+          image: "docker:29.7.2-cli@sha256:3f4743208d2338c934d7b8bcfbe1bb54c0b2355c510ad5e0f31c0c4a54bd704e"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/opt/ephemeral-agent/supervisor.sh"]
+          env:
+            - name: AGENT_IMAGE
+              value: "buildkite/agent:4"
+            - name: BUILDKITE_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: "buildkite-agent-token"
+                  key: "token"
+            - name: AGENT_TAGS
+              value: "queue=untrusted,runtime=kata"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: TERMINATION_GRACE_PERIOD_SECONDS
+              value: "3600"
+            - name: DOCKER_HOST
+              value: unix:///var/run/docker.sock
+            - name: DOCKER_CONFIG
+              value: /etc/buildkite-agent/docker
+            - name: DOCKER_PRUNE_THRESHOLD_KIB
+              value: "29360128"
+            - name: RUNNER_CPU_LIMIT_MILLICORES
+              valueFrom:
+                resourceFieldRef:
+                  containerName: dockerd
+                  resource: limits.cpu
+                  divisor: 1m
+            - name: STEP_IMAGE_SCRIPT
+              value: /opt/step-image/step-image.sh
+            - name: DEFAULT_STEP_IMAGE
+              value: ""
+          ports:
+            - name: health
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /agent/1
+              port: health
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts:
+            - name: dockerd-run
+              mountPath: /var/run
+            - name: ephemeral-agent-scripts
+              mountPath: /opt/ephemeral-agent
+              readOnly: true
+            - name: docker-config
+              mountPath: /etc/buildkite-agent/docker
+        # Increase Pod deletion cost if the agent is busy, so scale-in prefers idle Pods.
+        - name: deletion-cost
+          image: "python:3.12.14-alpine3.24@sha256:4c47124a8391cb7a9f571164147d154777cf012a4ece5f86097130d7a4478111"
+          imagePullPolicy: IfNotPresent
+          # As PID 1, Python ignores SIGTERM until its handler is installed, so a
+          # Pod removed during startup would wait out the full grace period.
+          command:
+            - /bin/sh
+            - -c
+            - trap 'exit 0' TERM; python3 -u /opt/deletion-cost/deletion_cost.py & wait $!
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts:
+            - name: deletion-cost-code
+              mountPath: /opt/deletion-cost
+              readOnly: true
+            - name: deletion-cost-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        # The daemon's images and containers, discarded with the Pod.
+        - name: dockerd-data
+          emptyDir:
+            sizeLimit: 35Gi
+        # The daemon's socket, which the Pod's other containers connect to.
+        - name: dockerd-run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        # Builds and plugins, shared so the daemon can bind-mount build paths.
+        - name: workspace
+          emptyDir:
+            sizeLimit: 10Gi
+        # Docker client config shared across jobs for the lifetime of the Pod.
+        - name: docker-config
+          emptyDir:
+            sizeLimit: 16Mi
+        # OCI Accelerator's CA certificate, which SSL_CERT_DIR adds.
+        - name: oci-accelerator-ca
+          configMap:
+            name: "buildkite-buildkite-operator-oci-accelerator-ca-cert"
+        # step-image.sh to run each job in its step's image.
+        - name: step-image
+          configMap:
+            name: buildkite-buildkite-operator-step-image
+        # Scripts that run ephemeral agents.
+        - name: ephemeral-agent-scripts
+          configMap:
+            name: buildkite-buildkite-operator-ephemeral-agent
+        # The deletion-cost sidecar's script.
+        - name: deletion-cost-code
+          configMap:
+            name: buildkite-buildkite-operator-deletion-cost
+        # API token for the deletion-cost sidecar only.
+        - name: deletion-cost-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+
+---
 # Source: buildkite-operator-chart/templates/scaling.yaml
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
@@ -812,7 +1638,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     buildkite.com/runner-pool: "docker-builds"
 spec:
   scaleTargetRef:
@@ -866,6 +1692,130 @@ spec:
 ---
 # Source: buildkite-operator-chart/templates/scaling.yaml
 apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: buildkite-linux
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    buildkite.com/runner-pool: "linux"
+spec:
+  scaleTargetRef:
+    name: buildkite-linux
+  pollingInterval: 10
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  advanced:
+    scalingModifiers:
+      formula: "scheduled + running"
+      target: "1"
+      activationTarget: "0"
+      metricType: AverageValue
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 60
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 5
+              periodSeconds: 15
+  triggers:
+    - type: metrics-api
+      name: scheduled
+      metadata:
+        url: https://agent.buildkite.com/v3/metrics
+        valueLocation: "jobs.queues.linux.scheduled"
+        targetValue: "1"
+        authMode: apiKey
+        keyParamName: Authorization
+      authenticationRef:
+        name: buildkite-buildkite-operator-metrics
+    - type: metrics-api
+      name: running
+      metadata:
+        url: https://agent.buildkite.com/v3/metrics
+        valueLocation: "jobs.queues.linux.running"
+        targetValue: "1"
+        authMode: apiKey
+        keyParamName: Authorization
+      authenticationRef:
+        name: buildkite-buildkite-operator-metrics
+
+---
+# Source: buildkite-operator-chart/templates/scaling.yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: buildkite-untrusted
+  namespace: buildkite
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.32.0
+    buildkite.com/runner-pool: "untrusted"
+spec:
+  scaleTargetRef:
+    name: buildkite-untrusted
+  pollingInterval: 10
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  advanced:
+    scalingModifiers:
+      formula: "scheduled + running"
+      target: "1"
+      activationTarget: "0"
+      metricType: AverageValue
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 60
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 5
+              periodSeconds: 15
+  triggers:
+    - type: metrics-api
+      name: scheduled
+      metadata:
+        url: https://agent.buildkite.com/v3/metrics
+        valueLocation: "jobs.queues.untrusted.scheduled"
+        targetValue: "1"
+        authMode: apiKey
+        keyParamName: Authorization
+      authenticationRef:
+        name: buildkite-buildkite-operator-metrics
+    - type: metrics-api
+      name: running
+      metadata:
+        url: https://agent.buildkite.com/v3/metrics
+        valueLocation: "jobs.queues.untrusted.running"
+        targetValue: "1"
+        authMode: apiKey
+        keyParamName: Authorization
+      authenticationRef:
+        name: buildkite-buildkite-operator-metrics
+
+---
+# Source: buildkite-operator-chart/templates/scaling.yaml
+apiVersion: keda.sh/v1alpha1
 kind: TriggerAuthentication
 metadata:
   name: buildkite-buildkite-operator-metrics
@@ -874,7 +1824,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 spec:
   secretTargetRef:
     - parameter: apiKey
@@ -897,7 +1847,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -944,7 +1894,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
 spec:
   policyName: buildkite-buildkite-buildkite-operator-deletion-cost
   validationActions: [Deny]
@@ -959,7 +1909,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -978,7 +1928,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -1138,7 +2088,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -1171,7 +2121,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade,post-delete
@@ -1197,7 +2147,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
@@ -1224,13 +2174,41 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      nodeSelector:
-        experiments.buildkite.com/runtime: sysbox
+      # Only nodes a runner pool using the accelerator can run on.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                - key: eks.amazonaws.com/nodegroup
+                  operator: In
+                  values:
+                  - buildkite-sysbox
+                - key: experiments.buildkite.com/runtime
+                  operator: In
+                  values:
+                  - sysbox
+              - matchExpressions:
+                - key: eks.amazonaws.com/nodegroup
+                  operator: In
+                  values:
+                  - buildkite-kata
+                - key: experiments.buildkite.com/runtime
+                  operator: In
+                  values:
+                  - kata
       tolerations:
+        - effect: NoSchedule
+          key: buildkite.com/runners
+          operator: Exists
         - effect: NoSchedule
           key: experiments.buildkite.com/runtime
           operator: Equal
           value: sysbox
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
+          operator: Equal
+          value: kata
       initContainers:
         # init-ca requires an owner-controlled parent directory, which an
         # emptyDir mount is not.
@@ -1332,7 +2310,7 @@ metadata:
     app.kubernetes.io/name: buildkite-operator
     app.kubernetes.io/instance: buildkite
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: buildkite-operator-chart-0.31.2
+    helm.sh/chart: buildkite-operator-chart-0.32.0
     app.kubernetes.io/component: oci-accelerator-ca
   annotations:
     helm.sh/hook: post-delete
@@ -1359,13 +2337,41 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      nodeSelector:
-        experiments.buildkite.com/runtime: sysbox
+      # Only nodes a runner pool using the accelerator can run on.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                - key: eks.amazonaws.com/nodegroup
+                  operator: In
+                  values:
+                  - buildkite-sysbox
+                - key: experiments.buildkite.com/runtime
+                  operator: In
+                  values:
+                  - sysbox
+              - matchExpressions:
+                - key: eks.amazonaws.com/nodegroup
+                  operator: In
+                  values:
+                  - buildkite-kata
+                - key: experiments.buildkite.com/runtime
+                  operator: In
+                  values:
+                  - kata
       tolerations:
+        - effect: NoSchedule
+          key: buildkite.com/runners
+          operator: Exists
         - effect: NoSchedule
           key: experiments.buildkite.com/runtime
           operator: Equal
           value: sysbox
+        - effect: NoSchedule
+          key: experiments.buildkite.com/runtime
+          operator: Equal
+          value: kata
       containers:
         # Reuses the chart's pinned Python image to call the Kubernetes API.
         - name: delete-ca

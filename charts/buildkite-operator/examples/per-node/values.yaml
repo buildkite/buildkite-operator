@@ -1,8 +1,9 @@
-# One OCI Accelerator per sysbox runner node in a DaemonSet, sharing cached
-# content through an S3 bucket with credentials from an IRSA-annotated
-# ServiceAccount. Runners use the accelerator on their own node. Run
-# `make helm-examples` after changing this file or the chart to update
-# rendered.yaml and NOTES.txt.
+# Runner pools on dedicated, tainted EKS node groups, with one OCI
+# Accelerator on each Sysbox and Kata runner node in a DaemonSet that follows
+# those pools' node groups. The accelerators share cached content through an
+# S3 bucket with credentials from an IRSA-annotated ServiceAccount. Runners use
+# the accelerator on their own node. Run `make helm-examples` after changing
+# this file or the chart to update rendered.yaml and NOTES.txt.
 agentToken:
   existingSecret:
     name: buildkite-agent-token
@@ -21,17 +22,31 @@ ociAccelerator:
     create: true
     annotations:
       eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/oci-accelerator-cache
-  # The sysbox pool's nodes, as set up in the README's "Runtimes".
+
+defaults:
   nodeSelector:
-    experiments.buildkite.com/runtime: sysbox
+    eks.amazonaws.com/nodegroup: buildkite-runners
   tolerations:
-    - key: experiments.buildkite.com/runtime
-      operator: Equal
-      value: sysbox
+    - key: buildkite.com/runners
+      operator: Exists
       effect: NoSchedule
 
 runnerPools:
+  linux:
+    queue: linux
+    maxReplicas: 10
+
   docker-builds:
     queue: docker-builds
     runtime: sysbox
     maxReplicas: 8
+    nodeSelector:
+      eks.amazonaws.com/nodegroup: buildkite-sysbox
+
+  untrusted:
+    queue: untrusted
+    runtime: kata
+    ephemeralAgent: true
+    maxReplicas: 6
+    nodeSelector:
+      eks.amazonaws.com/nodegroup: buildkite-kata
