@@ -52,7 +52,7 @@ Docker daemons for {{ join ", " $accelerated }} pull through OCI Accelerator, ca
   kubectl logs {{ lower $kind }}/{{ include "buildkite-operator.ociAcceleratorName" . }} -c oci-accelerator -n {{ .Release.Namespace }}
 {{- if .Values.ociAccelerator.perNode }}
 
-The accelerator runs on every node its nodeSelector and tolerations allow. Each runner uses the accelerator on its node, or another one while that one isn't ready. Each Pod has an ephemeral cache that starts empty when the Pod is replaced.
+The accelerator runs on every node {{ ternary "its nodeSelector and tolerations allow" "the runner pools using it can run on" (not (empty .Values.ociAccelerator.nodeSelector)) }}. Each runner uses the accelerator on its node, or another one while that one isn't ready. Each Pod has an ephemeral cache that starts empty when the Pod is replaced.
 {{- else }}
 
 Accelerator replicas: {{ .Values.ociAccelerator.replicas }}. Each StatefulSet Pod has an ephemeral cache, and replacing all Pods loses all cached content. Rolling updates replace one Pod at a time without surging, so use at least two replicas for availability during updates.

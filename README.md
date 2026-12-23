@@ -144,6 +144,46 @@ need a different token, so put them in a separate release. See
 
 See [Settings reference](#settings-reference) for every pool setting.
 
+### Node placement
+
+To run runner Pods only on nodes dedicated to them, select and tolerate those
+nodes in `defaults`, or per pool:
+
+```yaml
+defaults:
+  nodeSelector:
+    eks.amazonaws.com/nodegroup: buildkite-runners
+  tolerations:
+    - {key: buildkite.com/runners, operator: Exists, effect: NoSchedule}
+
+runnerPools:
+  linux:
+    queue: linux
+    maxReplicas: 10
+
+  docker-builds:
+    queue: docker-builds
+    runtime: sysbox
+    maxReplicas: 4
+    nodeSelector:
+      eks.amazonaws.com/nodegroup: buildkite-sysbox
+```
+
+- Runner Pods run only on nodes with every `nodeSelector` label, and tolerate
+  the listed taints.
+- A pool's `nodeSelector` merges with `defaults.nodeSelector` key by key, and
+  its `tolerations` replace the defaults'.
+- `kata` and `sysbox` pools also require and tolerate
+  `experiments.buildkite.com/runtime=<runtime>`. See [Runtimes](#runtimes).
+- [Per-node accelerators](#per-node-accelerators) run only where the pools
+  using them can, and tolerate their taints.
+
+A `NoSchedule` taint on the runner nodes keeps other workloads off them and
+their disks. Give `dind` pools a node group of their own, since their jobs can
+escape to their node. See
+[Dedicated runner nodes](docs/appendices.md#dedicated-runner-nodes) for the
+labels and taints of common node groups.
+
 ### Turning a pool off
 
 ```yaml
@@ -261,7 +301,8 @@ kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=privilege
 ```
 
 The chart adds no node selector or toleration for `dind`, so its Pods can land
-on any node. Dedicated `dind` nodes aren't configurable yet.
+on any node. Give them dedicated nodes with `nodeSelector` and `tolerations`.
+See [Node placement](#node-placement).
 
 ### Bind mounts
 
@@ -687,30 +728,28 @@ for the settings, bucket permissions and other stores.
 ### Per-node accelerators
 
 To run one accelerator on each runner node instead of a fixed number of
-replicas, set `perNode` and place it on your runner nodes:
+replicas, set `perNode`:
 
 ```yaml
 ociAccelerator:
   enabled: true
   perNode: true
-  nodeSelector:
-    experiments.buildkite.com/runtime: sysbox
-  tolerations:
-    - key: experiments.buildkite.com/runtime
-      operator: Equal
-      value: sysbox
-      effect: NoSchedule
 ```
 
 - A DaemonSet replaces the StatefulSet, and `replicas` is ignored.
 - Each runner uses the accelerator on its own node. While that one isn't
   ready, it uses one in its zone, then any node.
-- Without `nodeSelector`, the accelerator runs on every node, each requesting
-  `cache.size` of disk and its `resources`.
+- The accelerator runs only on nodes that the
+  [node selectors](#node-placement) of the pools using it match, and
+  tolerates those pools' taints. Set `ociAccelerator.nodeSelector` to choose
+  the nodes yourself.
+- If any pool using it has no node selector, the accelerator runs on every
+  node its tolerations allow, each requesting `cache.size` of disk and its
+  `resources`.
 - Requires Kubernetes 1.34 or later, and can't be combined with peering, so
   use [object storage](#object-storage) to share cached content.
-- Keep `dind` runner nodes out of `nodeSelector`. See
-  [Trust and placement](#trust-and-placement).
+- With `dind` pools, set `nodeSelector` to keep the accelerator off their
+  nodes. See [Trust and placement](#trust-and-placement).
 
 See [Per-node accelerators](docs/appendices.md#per-node-accelerators) for how
 routing and updates work.
@@ -774,6 +813,8 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `scaleDownStabilizationWindowSeconds` | (default `60`) Seconds the HPA waits before removing runners after the desired count drops (0–3600), except when scaling to zero. |
 | `scaleUpLimit` | (default `5`) Most runners the HPA adds every 15 seconds. Set it to `maxReplicas` to add runners for every waiting job at once. |
 | `image` | (default `buildkite/agent:4`) Agent image. It needs `/bin/sh`, except for persistent `standard` agents. |
+| `nodeSelector` | (default none) Node labels runner Pods require, merged key by key with `defaults.nodeSelector`. See [Node placement](#node-placement). |
+| `tolerations` | (default none) Node taints runner Pods tolerate, replacing `defaults.tolerations`. See [Node placement](#node-placement). |
 | `resources` | (default none) Kubernetes `requests` and `limits` for the agent container. With `dind`, `kata` or `sysbox` and `ephemeralAgent`, agents run inside the Docker daemon, so use [`docker.resources`](#docker-settings) instead. |
 | `docker` | Docker daemon settings for `dind`, `kata` and `sysbox`. See [Docker settings](#docker-settings). |
 

@@ -80,6 +80,24 @@ values would silently render no runner pools and delete every runner.
 {{- toJson $entries }}
 {{- end }}
 
+{{/*
+A runner pool's node placement as JSON {nodeSelector, tolerations}: the pool's
+own, plus the node label and taint toleration of the kata or sysbox runtime.
+Called with the pool's settings.
+*/}}
+{{- define "buildkite-operator.runnerPlacement" -}}
+{{- $nodeSelector := deepCopy (.nodeSelector | default dict) }}
+{{- $tolerations := .tolerations | default list }}
+{{- if has .runtime (list "kata" "sysbox") }}
+{{- $_ := set $nodeSelector "experiments.buildkite.com/runtime" .runtime }}
+{{- $toleration := dict "key" "experiments.buildkite.com/runtime" "operator" "Equal" "value" .runtime "effect" "NoSchedule" }}
+{{- if not (has $toleration $tolerations) }}
+{{- $tolerations = append $tolerations $toleration }}
+{{- end }}
+{{- end }}
+{{- dict "nodeSelector" $nodeSelector "tolerations" $tolerations | toJson }}
+{{- end }}
+
 {{/* Convert a positive Kubernetes storage quantity to bytes, rounding up. */}}
 {{- define "buildkite-operator.storageBytes" -}}
 {{- $quantity := toString .value }}
@@ -138,6 +156,64 @@ release installs it.
 {{- print "true" }}
 {{- break }}
 {{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Node placement for the accelerator's Pod spec and the hook Pods that hold its
+CA key. Per-node accelerators tolerate the taints of the runner pools that use
+them and, without ociAccelerator.nodeSelector, require a node one of those
+pools can run on. A pool with no node selector can run on any node, so then
+no affinity is added.
+*/}}
+{{- define "buildkite-operator.ociAcceleratorPlacement" -}}
+{{- $root := . }}
+{{- $accelerator := .Values.ociAccelerator }}
+{{- $tolerations := $accelerator.tolerations | default list }}
+{{- $terms := list }}
+{{- if $accelerator.perNode }}
+{{- $anyNode := false }}
+{{- range $entry := include "buildkite-operator.runnerPoolEntries" . | fromJsonArray }}
+{{- if include "buildkite-operator.usesOciAccelerator" (dict "root" $root "settings" $entry.settings) }}
+{{- $placement := include "buildkite-operator.runnerPlacement" $entry.settings | fromJson }}
+{{- range $toleration := $placement.tolerations }}
+{{- if not (has $toleration $tolerations) }}
+{{- $tolerations = append $tolerations $toleration }}
+{{- end }}
+{{- end }}
+{{- if $placement.nodeSelector }}
+{{- $expressions := list }}
+{{- range $key := keys $placement.nodeSelector | sortAlpha }}
+{{- $expressions = append $expressions (dict "key" $key "operator" "In" "values" (list (get $placement.nodeSelector $key))) }}
+{{- end }}
+{{- $term := dict "matchExpressions" $expressions }}
+{{- if not (has $term $terms) }}
+{{- $terms = append $terms $term }}
+{{- end }}
+{{- else }}
+{{- $anyNode = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if or $anyNode $accelerator.nodeSelector }}
+{{- $terms = list }}
+{{- end }}
+{{- end }}
+{{- with $accelerator.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $terms }}
+# Only nodes a runner pool using the accelerator can run on.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+{{- with $tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end }}
 

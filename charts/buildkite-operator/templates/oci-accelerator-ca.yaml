@@ -141,13 +141,8 @@ spec:
           type: RuntimeDefault
       {{- /* The Pod briefly holds the CA private key, so it runs where the
       accelerator does. */}}
-      {{- with $accelerator.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with $accelerator.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
+      {{- with include "buildkite-operator.ociAcceleratorPlacement" $ | trim }}
+      {{- . | nindent 6 }}
       {{- end }}
       {{- if and (eq $action "create") $generate }}
       initContainers:

@@ -671,6 +671,50 @@ if [[ $(count_kind "${per_node}" StatefulSet) -ne 0 || -n "$(document "${per_nod
 	exit 1
 fi
 
+# A pool's node selector merges with the defaults' key by key and its
+# tolerations replace them, and kata and sysbox add their runtime's on top.
+placement_args=("${accel_args[@]}" --set ociAccelerator.perNode=true
+	--set-string 'defaults.nodeSelector.pool=runners' --set-string 'defaults.nodeSelector.disk=ssd'
+	--set-json 'defaults.tolerations=[{"key":"runners","operator":"Exists","effect":"NoSchedule"}]'
+	--set-string runnerPools.linux.runtime=sysbox --set-string 'runnerPools.linux.nodeSelector.pool=sysbox'
+	--set-string runnerPools.vm.queue=vm --set runnerPools.vm.maxReplicas=2 --set-string runnerPools.vm.runtime=kata
+	--set-json 'runnerPools.vm.tolerations=[{"key":"vm","operator":"Exists","effect":"NoSchedule"}]'
+	--set-string runnerPools.plain.queue=plain --set runnerPools.plain.maxReplicas=2)
+placement=$(render "${placement_args[@]}")
+assert_contains "$(document "${placement}" Deployment test-linux)" \
+	$'nodeSelector:\n        disk: ssd\n        experiments.buildkite.com/runtime: sysbox\n        pool: sysbox\n      tolerations:\n        - effect: NoSchedule\n          key: runners\n          operator: Exists\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: sysbox\n'
+assert_contains "$(document "${placement}" Deployment test-vm)" \
+	$'nodeSelector:\n        disk: ssd\n        experiments.buildkite.com/runtime: kata\n        pool: runners\n      tolerations:\n        - effect: NoSchedule\n          key: vm\n          operator: Exists\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata\n'
+assert_contains "$(document "${placement}" Deployment test-plain)" \
+	$'nodeSelector:\n        disk: ssd\n        pool: runners\n      tolerations:\n        - effect: NoSchedule\n          key: runners\n          operator: Exists\n'
+# Per-node accelerators run only where a pool using them can, tolerating each
+# such pool's taints. The plain standard pool doesn't use the accelerator, and
+# the hook Job holding the CA key runs where the accelerator does.
+placement_terms=$'nodeSelectorTerms:\n              - matchExpressions:\n                - key: disk\n                  operator: In\n                  values:\n                  - ssd\n                - key: experiments.buildkite.com/runtime\n                  operator: In\n                  values:\n                  - sysbox\n                - key: pool\n                  operator: In\n                  values:\n                  - sysbox\n              - matchExpressions:\n                - key: disk\n                  operator: In\n                  values:\n                  - ssd\n                - key: experiments.buildkite.com/runtime\n                  operator: In\n                  values:\n                  - kata\n                - key: pool\n                  operator: In\n                  values:\n                  - runners\n      tolerations:\n        - effect: NoSchedule\n          key: runners\n          operator: Exists\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: sysbox\n        - effect: NoSchedule\n          key: vm\n          operator: Exists\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata\n      initContainers:'
+assert_contains "$(document "${placement}" DaemonSet test-buildkite-operator-oci-accelerator)" "${placement_terms}"
+assert_contains "$(document "$(render "${placement_args[@]}" --set-string ociAccelerator.ca.existingSecret.name=)" Job test-buildkite-operator-oci-accelerator-ca-create)" \
+	"${placement_terms}"
+# An explicit node selector replaces the derived affinity, and so does a pool
+# using the accelerator that can run on any node. Tolerations still apply.
+explicit_node=$(render "${placement_args[@]}" --set-string ociAccelerator.nodeSelector.cache=warm)
+any_node=$(render "${accel_args[@]}" --set ociAccelerator.perNode=true --set-string runnerPools.linux.runtime=dind \
+	--set-string runnerPools.vm.queue=vm --set runnerPools.vm.maxReplicas=2 --set-string runnerPools.vm.runtime=kata)
+for unpinned in "$(document "${explicit_node}" DaemonSet test-buildkite-operator-oci-accelerator)" \
+	"$(document "${any_node}" DaemonSet test-buildkite-operator-oci-accelerator)"; do
+	assert_contains "${unpinned}" $'operator: Equal\n          value: kata\n'
+	if [[ "${unpinned}" == *"nodeAffinity"* ]]; then
+		echo "Per-node accelerators required runner pool nodes despite a node selector or a pool on any node" >&2
+		exit 1
+	fi
+done
+assert_contains "${explicit_node}" $'nodeSelector:\n        cache: warm\n'
+# Replicas in a StatefulSet keep only their own placement.
+replica_placement=$(document "$(render "${placement_args[@]}" --set ociAccelerator.perNode=false)" StatefulSet test-buildkite-operator-oci-accelerator)
+if [[ "${replica_placement}" == *"nodeAffinity"* || "${replica_placement}" == *"tolerations:"* ]]; then
+	echo "Accelerator replicas inherited runner pool placement" >&2
+	exit 1
+fi
+
 # Object storage passes the bucket, region and optional static keys to the
 # accelerator in either mode, and the ServiceAccount carries IAM bindings.
 [[ "${accel_proxy}" != *"OCI_ACCELERATOR_S3_URL"* && "${accel_proxy}" != *"AWS_"* && "${accel_proxy}" != *"serviceAccountName"* \
