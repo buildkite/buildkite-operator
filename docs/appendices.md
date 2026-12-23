@@ -664,7 +664,7 @@ See [Git checkout caching](../README.md#git-checkout-caching). With
 | `gitAccelerator.serviceAccount.create` | (default `false`) Create a ServiceAccount for the accelerator Pods. |
 | `gitAccelerator.serviceAccount.name` | (default none) ServiceAccount name. With `create`, defaults to `<release>-buildkite-operator-git-accelerator`. |
 | `gitAccelerator.serviceAccount.annotations` | (default `{}`) Annotations on the created ServiceAccount, such as `eks.amazonaws.com/role-arn`. |
-| `gitAccelerator.storage.size` | (default `50Gi`) Size of each node's `emptyDir`, also requested as `ephemeral-storage`. |
+| `gitAccelerator.storage.size` | (default `20Gi`) Size of each node's `emptyDir`, also requested as `ephemeral-storage`. |
 | `gitAccelerator.extraEnv` | (default `{}`) Extra `GIT_ACCELERATOR_*` settings. The chart rejects ones it manages. |
 | `gitAccelerator.networkPolicy.enabled` | (default `true`) Create the NetworkPolicy. |
 | `gitAccelerator.nodeSelector` | (default `{}`) Nodes to run the accelerator on. |
@@ -714,6 +714,9 @@ Each accelerator keeps mirrors and seeds in its `emptyDir`:
   the bucket.
 - Updates replace `rollingUpdate.maxUnavailable` Pods at a time, and those
   nodes' runners use other nodes' accelerators until the new Pods are ready.
+  Without object storage, another node's accelerator can't verify the seed
+  download URLs it hands out, so fresh checkouts routed there fall back to the
+  Git host straight away.
 - On shutdown the accelerator keeps accepting connections for 10 seconds while
   the Service stops routing to the Pod, then gets 30 seconds to finish
   requests. Checkouts it cuts off fall back to the Git host.
@@ -761,17 +764,28 @@ the Git host until the next snapshot. Seeds stay usable.
 #### Certificate
 
 Runners reach the accelerator over HTTPS with a self-signed certificate for
-the Service's DNS name, valid for 10 years:
+the Service's DNS name, valid for 2 years:
 
-- A hook Job generates it before the first install into the Secret
-  `<release>-buildkite-operator-git-accelerator-tls`, and keeps it across
-  upgrades. Helm never renders or stores the private key.
+- A hook Job generates it with `git-accelerator init` before the first
+  install into the Secret `<release>-buildkite-operator-git-accelerator-tls`,
+  and keeps it across upgrades. Helm never renders or stores the private key.
 - Runner Pods trust only that certificate, from the ConfigMap
   `<release>-buildkite-operator-git-accelerator-cert`, and only for the
   accelerator's URL.
 - After `helm uninstall`, a hook Job deletes both, and any generated signing
   key. `helm uninstall --no-hooks` leaves them behind, as does turning the
   accelerator off with an upgrade. Delete them yourself in that case.
+
+The chart never renews the certificate. Once it expires, every checkout falls
+back to the Git host without failing, so rotate it before then. To see when it
+expires:
+
+```bash
+# Print the certificate's expiry date
+kubectl get configmap <release>-buildkite-operator-git-accelerator-cert \
+  --namespace buildkite-runner-stack -o jsonpath='{.data.tls\.crt}' \
+  | openssl x509 -noout -enddate
+```
 
 To rotate the certificate, delete the Secret, run `helm upgrade`, then restart
 the accelerator:

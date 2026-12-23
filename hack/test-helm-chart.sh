@@ -867,7 +867,7 @@ assert_contains "${git_ds}" 'image: "buildkite/git-accelerator:v0.3.0@sha256:75c
 assert_contains "${git_ds}" $'GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL\n              value: "'"${git_url}"'"'
 assert_contains "${git_ds}" $'GIT_ACCELERATOR_PUBLIC_ORIGINS\n              value: "github.com"'
 assert_contains "${git_ds}" $'tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata\n      containers:'
-assert_contains "${git_ds}" $'limits:\n              memory: 4Gi\n            requests:\n              cpu: 250m\n              ephemeral-storage: 50Gi\n              memory: 512Mi'
+assert_contains "${git_ds}" $'limits:\n              memory: 4Gi\n            requests:\n              cpu: 250m\n              ephemeral-storage: 20Gi\n              memory: 512Mi'
 assert_contains "${git_ds}" "maxUnavailable: 10%"
 # Without object storage, the accelerator has no signing key or bucket.
 if [[ "${git_ds}" == *"SIGNING"* || "${git_ds}" == *"S3_URL"* || "${git_ds}" == *"SNAPSHOTS"* || "${git_ds}" == *"AWS_"* ]]; then
@@ -877,7 +877,9 @@ fi
 assert_contains "$(document "${git}" Service test-buildkite-operator-git-accelerator)" "trafficDistribution: PreferSameNode"
 [[ $(count_kind "${git}" Secret) -eq 1 ]] || { echo "The chart rendered a Git Accelerator Secret itself" >&2; exit 1; }
 git_create=$(document "${git}" Job test-buildkite-operator-git-accelerator-create)
-assert_contains "${git_create}" $'SERVICE_HOST\n              value: "test-buildkite-operator-git-accelerator.buildkite-runners.svc"'
+# The accelerator image generates the certificate for the Service's DNS name.
+assert_contains "${git_create}" 'command: [git-accelerator, init, --host, "test-buildkite-operator-git-accelerator.buildkite-runners.svc"]'
+assert_contains "${git_create}" 'image: "buildkite/git-accelerator:v0.3.0@sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb"'
 if [[ "${git_create}" == *"SIGNING_SECRET"* ]]; then
 	echo "The secrets hook generated a signing key without object storage" >&2
 	exit 1

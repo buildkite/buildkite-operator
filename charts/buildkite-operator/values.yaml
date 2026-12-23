@@ -443,8 +443,10 @@ gitAccelerator:
   # ephemeral-storage. It empties whenever the accelerator Pod is replaced.
   # The accelerator doesn't remove mirrors, so a Pod that fills it is evicted
   # and starts again empty. Half of it caps the seeds copied from objectStorage.
+  # A node without this much free disk leaves its Pod Pending, which stalls
+  # rollouts and helm --wait, so use nodeSelector to place it on runner nodes.
   storage:
-    size: 50Gi
+    size: 20Gi
 
   # Extra GIT_ACCELERATOR_* settings, such as
   # GIT_ACCELERATOR_AUTHORIZATION_TTL: "0s". You can't set ones the chart

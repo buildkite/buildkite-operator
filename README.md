@@ -776,9 +776,34 @@ host accepts for a repository can read everything cached for it, so keep pools
 whose credentials see different parts of a repository in separate releases.
 
 Each node's accelerator keeps mirrors and seeds on an `emptyDir` of
-`gitAccelerator.storage.size` (default `50Gi`), which empties when its Pod is
+`gitAccelerator.storage.size` (default `20Gi`), which empties when its Pod is
 replaced. Without object storage, each node fetches every repository whole
 from the Git host the first time it serves it.
+
+### Placement
+
+The accelerator runs on every node that `gitAccelerator.nodeSelector` and
+`tolerations` allow. Runners use the accelerator on their own node, so place it
+on the nodes your runner pools use:
+
+```yaml
+gitAccelerator:
+  enabled: true
+  nodeSelector:
+    node.example.com/pool: buildkite-runners
+```
+
+- Without `nodeSelector`, every node runs one, including nodes that never run
+  builds, each requesting `storage.size` of disk, 250m CPU and 512Mi memory.
+- A node without `storage.size` of free disk leaves its Pod Pending, so
+  `kubectl rollout status` and `helm upgrade --wait` never finish.
+- The disk it requests comes out of what runner Pods on that node can use.
+  Size nodes for both, or lower `storage.size`.
+- The chart tolerates its `kata` and `sysbox` taints when those pools use the
+  accelerator.
+- The accelerator holds its TLS key, and with object storage the bucket's
+  credentials, so keep it off `dind` nodes where you can. Their runners then
+  use other nodes' accelerators.
 
 ### Shared seeds
 

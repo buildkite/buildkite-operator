@@ -529,7 +529,7 @@ spec:
               value: "true"
             # Leaves half of storage.size for mirrors.
             - name: GIT_ACCELERATOR_CLONEKIT_CACHE_MAX_BYTES
-              value: "26843545600"
+              value: "10737418240"
             - name: AWS_REGION
               value: "us-east-1"
           ports:
@@ -572,7 +572,7 @@ spec:
               memory: 4Gi
             requests:
               cpu: 250m
-              ephemeral-storage: 50Gi
+              ephemeral-storage: 20Gi
               memory: 512Mi
           volumeMounts:
             - name: tls
@@ -590,7 +590,7 @@ spec:
             defaultMode: 0440
         - name: storage
           emptyDir:
-            sizeLimit: 50Gi
+            sizeLimit: 20Gi
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
@@ -1283,18 +1283,14 @@ data:
   git_accelerator_secrets.py: |-
     """Create the Git Accelerator's TLS and signing Secrets, and publish its certificate.
     
-    create generates a self-signed TLS certificate for SERVICE_HOST into TLS_SECRET
-    unless it exists, generates a signing key into SIGNING_SECRET when that is set
-    and missing, and copies the certificate into CONFIGMAP_NAME for runner Pods.
+    create stores the self-signed TLS certificate git-accelerator init wrote to
+    TLS_DIR into TLS_SECRET unless it exists, generates a signing key into
+    SIGNING_SECRET when that is set and missing, and copies the certificate into
+    CONFIGMAP_NAME for runner Pods.
     delete removes the ConfigMap, TLS_SECRET and SIGNING_SECRET when set.
-    
-    The certificate is generated through the image's OpenSSL library, because the
-    Python image has no cryptography package and Helm would have to render the
-    private key to generate it in a template.
     """
     
     import base64
-    import ctypes
     import json
     import os
     import ssl
@@ -1308,7 +1304,6 @@ data:
     CA_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
     CERTIFICATE = "tls.crt"
     PRIVATE_KEY = "tls.key"
-    VALIDITY_DAYS = 3650
     SIGNING_KEY_BYTES = 32
     
     
@@ -1336,81 +1331,12 @@ data:
         return f"{path}/{urllib.parse.quote(name, safe='')}" if name else path
     
     
-    def self_signed_certificate(host):
-        """Returns a PEM certificate and PKCS #8 key for host, valid for VALIDITY_DAYS."""
-        c = ctypes.CDLL("libcrypto.so.3")
-        p, i = ctypes.c_void_p, ctypes.c_int
-        for name, restype, argtypes in (
-            ("EVP_PKEY_Q_keygen", p, None),
-            ("X509_new", p, []),
-            ("X509_set_version", i, [p, ctypes.c_long]),
-            ("X509_get_serialNumber", p, [p]),
-            ("BN_rand", i, [p, i, i, i]),
-            ("BN_new", p, []),
-            ("BN_to_ASN1_INTEGER", p, [p, p]),
-            ("X509_getm_notBefore", p, [p]),
-            ("X509_getm_notAfter", p, [p]),
-            ("X509_gmtime_adj", p, [p, ctypes.c_long]),
-            ("X509_set_pubkey", i, [p, p]),
-            ("X509_get_subject_name", p, [p]),
-            ("X509_NAME_add_entry_by_txt", i, [p, ctypes.c_char_p, i, ctypes.c_char_p, i, i, i]),
-            ("X509_set_issuer_name", i, [p, p]),
-            ("X509V3_EXT_conf_nid", p, [p, p, i, ctypes.c_char_p]),
-            ("X509_add_ext", i, [p, p, i]),
-            ("OBJ_txt2nid", i, [ctypes.c_char_p]),
-            ("X509_sign", i, [p, p, p]),
-            ("EVP_sha256", p, []),
-            ("BIO_new", p, [p]),
-            ("BIO_s_mem", p, []),
-            ("BIO_ctrl", ctypes.c_long, [p, i, ctypes.c_long, p]),
-            ("BIO_free", i, [p]),
-            ("PEM_write_bio_X509", i, [p, p]),
-            ("PEM_write_bio_PrivateKey", i, [p, p, p, p, i, p, p]),
-        ):
-            function = getattr(c, name)
-            function.restype = restype
-            if argtypes is not None:
-                function.argtypes = argtypes
-    
-        def check(result, step):
-            if not result:
-                sys.exit(f"Could not generate the TLS certificate: {step} failed")
-            return result
-    
-        key = check(c.EVP_PKEY_Q_keygen(None, None, b"EC", ctypes.c_char_p(b"P-256")), "key generation")
-        cert = check(c.X509_new(), "X509_new")
-        check(c.X509_set_version(cert, 2), "set version")
-        serial = check(c.BN_new(), "BN_new")
-        check(c.BN_rand(serial, 127, -1, 0), "serial number")
-        check(c.BN_to_ASN1_INTEGER(serial, c.X509_get_serialNumber(cert)), "set serial number")
-        # Valid from an hour ago, allowing for clock skew.
-        check(c.X509_gmtime_adj(c.X509_getm_notBefore(cert), -3600), "set start")
-        check(c.X509_gmtime_adj(c.X509_getm_notAfter(cert), VALIDITY_DAYS * 86400), "set expiry")
-        check(c.X509_set_pubkey(cert, key), "set public key")
-        subject = c.X509_get_subject_name(cert)
-        check(c.X509_NAME_add_entry_by_txt(subject, b"CN", 0x1001, b"git-accelerator", -1, -1, 0), "set subject")
-        check(c.X509_set_issuer_name(cert, subject), "set issuer")
-        for name, value in (
-            ("basicConstraints", b"critical,CA:FALSE"),
-            ("keyUsage", b"critical,digitalSignature"),
-            ("extendedKeyUsage", b"serverAuth"),
-            ("subjectAltName", f"DNS:{host}".encode()),
-        ):
-            extension = check(c.X509V3_EXT_conf_nid(None, None, c.OBJ_txt2nid(name.encode()), value), name)
-            check(c.X509_add_ext(cert, extension, -1), f"add {name}")
-        check(c.X509_sign(cert, key, c.EVP_sha256()), "sign")
-    
-        def pem(write, *args):
-            bio = check(c.BIO_new(c.BIO_s_mem()), "BIO_new")
-            try:
-                check(write(bio, *args) == 1, "PEM encoding")
-                data = ctypes.c_char_p()
-                length = c.BIO_ctrl(bio, 3, 0, ctypes.byref(data))  # BIO_CTRL_INFO
-                return ctypes.string_at(data, length)
-            finally:
-                c.BIO_free(bio)
-    
-        return pem(c.PEM_write_bio_X509, cert), pem(c.PEM_write_bio_PrivateKey, key, None, None, 0, None, None)
+    def generated_certificate():
+        """Returns the PEM certificate and key git-accelerator init wrote to TLS_DIR."""
+        tls_dir = os.environ["TLS_DIR"]
+        with open(os.path.join(tls_dir, "cert.pem"), "rb") as certificate, \
+                open(os.path.join(tls_dir, "key.pem"), "rb") as private_key:
+            return certificate.read(), private_key.read()
     
     
     def get_secret(name):
@@ -1439,11 +1365,11 @@ data:
             sys.exit(f"Could not create Secret {name}: HTTP {status}")
     
     
-    def tls_certificate(name, host, labels):
-        """Returns the TLS certificate, generating the Secret if it is missing."""
+    def tls_certificate(name, labels):
+        """Returns the TLS certificate, creating the Secret from TLS_DIR if it is missing."""
         data = get_secret(name)
         if data is None:
-            certificate, private_key = self_signed_certificate(host)
+            certificate, private_key = generated_certificate()
             create_secret(name, {CERTIFICATE: certificate, PRIVATE_KEY: private_key}, "kubernetes.io/tls", labels)
             data = get_secret(name)
         else:
@@ -1506,7 +1432,7 @@ data:
             labels = json.loads(os.environ["LABELS"])
             if signing_secret:
                 ensure_signing_key(signing_secret, os.environ["SIGNING_KEY"], labels)
-            certificate = tls_certificate(os.environ["TLS_SECRET"], os.environ["SERVICE_HOST"], labels)
+            certificate = tls_certificate(os.environ["TLS_SECRET"], labels)
             publish(config_map_name, certificate, labels)
         elif sys.argv[1:] == ["delete"]:
             delete("configmaps", "ConfigMap", config_map_name)
@@ -1838,9 +1764,31 @@ spec:
           key: experiments.buildkite.com/runtime
           operator: Equal
           value: sysbox
+      initContainers:
+        # Writes a self-signed certificate and key for the Service's DNS name
+        # to data/tls. The create step stores them only if no TLS Secret exists.
+        - name: init-tls
+          image: "buildkite/git-accelerator:v0.3.0@sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb"
+          imagePullPolicy: IfNotPresent
+          workingDir: /work
+          command: [git-accelerator, init, --host, "buildkite-buildkite-operator-git-accelerator.buildkite.svc"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts:
+            - name: work
+              mountPath: /work
       containers:
-        # Reuses the chart's pinned Python image, whose OpenSSL generates the
-        # certificate, to call the Kubernetes API.
+        # Reuses the chart's pinned Python image to call the Kubernetes API.
         - name: create-secrets
           image: "python:3.12.14-alpine3.24@sha256:4c47124a8391cb7a9f571164147d154777cf012a4ece5f86097130d7a4478111"
           imagePullPolicy: IfNotPresent
@@ -1858,8 +1806,8 @@ spec:
               value: "buildkite-buildkite-operator-git-accelerator-signing-key"
             - name: SIGNING_KEY
               value: "signing-key"
-            - name: SERVICE_HOST
-              value: "buildkite-buildkite-operator-git-accelerator.buildkite.svc"
+            - name: TLS_DIR
+              value: /work/data/tls
             - name: LABELS
               value: "{\"app.kubernetes.io/component\":\"git-accelerator-secrets\",\"app.kubernetes.io/instance\":\"buildkite\",\"app.kubernetes.io/name\":\"buildkite-operator\"}"
           securityContext:
@@ -1881,7 +1829,14 @@ spec:
             - name: api
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
+            - name: work
+              mountPath: /work
+              readOnly: true
       volumes:
+        - name: work
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
         - name: code
           configMap:
             name: buildkite-buildkite-operator-git-accelerator-hook
@@ -1939,8 +1894,7 @@ spec:
           operator: Equal
           value: sysbox
       containers:
-        # Reuses the chart's pinned Python image, whose OpenSSL generates the
-        # certificate, to call the Kubernetes API.
+        # Reuses the chart's pinned Python image to call the Kubernetes API.
         - name: delete-secrets
           image: "python:3.12.14-alpine3.24@sha256:4c47124a8391cb7a9f571164147d154777cf012a4ece5f86097130d7a4478111"
           imagePullPolicy: IfNotPresent
