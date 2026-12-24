@@ -148,6 +148,15 @@ defaults:
   # false to check out directly from the repository's host.
   gitAccelerator: true
 
+  # Extra environment variables for the pool's agents, in every runtime, such
+  # as BUILDKITE_CANCEL_GRACE_PERIOD: "60". Jobs inherit them. A pool's
+  # agentEnv merges with this one key by key. Values are literal strings. You
+  # can't set variables the chart manages: the token, name, tags, paths,
+  # Docker, step image and CPU limit settings and, on pools with
+  # gitAccelerator, Git Accelerator's settings. See the README's "Agent
+  # environment".
+  agentEnv: {}
+
 # Each runner pool serves one Buildkite queue. Each is a KEDA-autoscaled
 # Deployment named <release>-<name>, with Pods labelled
 # buildkite.com/runner-pool=<name>. Set queue and maxReplicas. Everything else

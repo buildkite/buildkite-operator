@@ -477,6 +477,34 @@ agent image's default hooks path. It mounts the scripts read-only in the
 agent and step images. Every job in the pool can read the scripts, so keep
 secrets out of the ConfigMap.
 
+## Agent environment
+
+To configure a runner pool's agents with environment variables, set
+`agentEnv`. For example, to give one pool's cancelled jobs a minute to clean
+up and run them in a local time zone:
+
+```yaml
+runnerPools:
+  docker:
+    queue: docker
+    runtime: dind
+    maxReplicas: 4
+    agentEnv:
+      BUILDKITE_CANCEL_GRACE_PERIOD: "60"
+      TZ: Australia/Melbourne
+```
+
+- Every runtime passes these variables to each agent, persistent or
+  ephemeral. Jobs inherit them, including jobs in [step images](#step-images).
+- A runner pool's `agentEnv` merges with `defaults.agentEnv` key by key.
+- Values are literal strings, so Kubernetes doesn't expand `$(NAME)` in them.
+- The chart fails to render if `agentEnv` sets a variable it manages, such as
+  `BUILDKITE_AGENT_TOKEN`, `BUILDKITE_AGENT_TAGS` or `DOCKER_HOST`. On pools
+  that use [Git Accelerator](#git-checkout-caching), that includes its
+  settings, such as `BUILDKITE_AGENT_EXPERIMENT` and `GIT_CONFIG_COUNT`.
+
+Every job in the pool can read the values, so keep secrets out of `agentEnv`.
+
 ## Autoscaling
 
 KEDA polls Buildkite's Agent Metrics API and sizes each runner pool between
@@ -909,6 +937,7 @@ Each runner pool takes these settings, directly or from `defaults`:
 | `runtime` | (default `standard`) `standard`, `dind`, `kata` or `sysbox`. See [Runtimes](#runtimes). |
 | `ephemeralAgent` | (default `false`) Replace the agent after every job, with a clean checkout. The Pod and its plugin cache persist. See [Ephemeral agents](#ephemeral-agents). |
 | `hooksConfigMap` | (default none) ConfigMap of executable [agent hooks](#agent-hooks). |
+| `agentEnv` | (default none) Extra environment variables for the agents, merged key by key with `defaults.agentEnv`. See [Agent environment](#agent-environment). |
 | `terminationGracePeriodSeconds` | (default `3600`) Longest time an agent may take to drain its job. |
 | `rollingUpdate.maxUnavailable` | (default `0`) Maximum unavailable runner Pods during a rollout, as a nonnegative count or percentage string from `"0%"` to `"100%"`. |
 | `rollingUpdate.maxSurge` | (default `1`) Maximum extra non-terminating runner Pods above the desired replica count during a rollout, as a nonnegative count or percentage string. |

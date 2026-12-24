@@ -272,6 +272,14 @@ spec:
               value: {{ get $gitAcceleratorEnv $key | quote }}
             {{- end }}
             {{- end }}
+            {{- with $r.agentEnv }}
+            # The pool's agentEnv, which each agent receives without the prefix.
+            # $$ keeps a literal $ from Kubernetes variable expansion.
+            {{- range $key := keys . | sortAlpha }}
+            - name: AGENT_ENV_{{ $key }}
+              value: {{ get $r.agentEnv $key | replace "$" "$$" | quote }}
+            {{- end }}
+            {{- end }}
           ports:
             - name: health
               containerPort: 8080
@@ -385,6 +393,14 @@ spec:
             {{- range $key := keys $gitAcceleratorEnv | sortAlpha }}
             - name: {{ $key }}
               value: {{ get $gitAcceleratorEnv $key | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with $r.agentEnv }}
+            # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
+            # variable expansion.
+            {{- range $key := keys . | sortAlpha }}
+            - name: {{ $key | quote }}
+              value: {{ get $r.agentEnv $key | replace "$" "$$" | quote }}
             {{- end }}
             {{- end }}
           ports:
