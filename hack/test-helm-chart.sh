@@ -385,14 +385,16 @@ assert_fails 'hooksConfigMap' --set defaults.hooksConfigMap=42
 env_args=(--set-string agentToken.value="${TOKEN}"
 	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=4
 	--set-string defaults.agentEnv.SHARED=default --set-string defaults.agentEnv.OVERRIDDEN=default
-	--set-json 'runnerPools.linux.agentEnv={"OVERRIDDEN":"pool","LITERAL":"a$(HOME)b"}'
+	--set-json 'runnerPools.linux.agentEnv={"OVERRIDDEN":"pool","LITERAL":"a$(HOME)b","ON":"1"}'
 	--set-string runnerPools.kata.queue=kata --set-string runnerPools.kata.runtime=kata
 	--set runnerPools.kata.ephemeralAgent=true --set runnerPools.kata.maxReplicas=1)
 env=$(render "${env_args[@]}")
 env_linux=$(awk '/^        - name: agent$/,/^        - name: deletion-cost$/' <<<"$(document "${env}" Deployment test-linux)")
-assert_contains "${env_linux}" $'- name: LITERAL\n              value: "a$$(HOME)b"'
-assert_contains "${env_linux}" $'- name: OVERRIDDEN\n              value: "pool"'
-assert_contains "${env_linux}" $'- name: SHARED\n              value: "default"'
+# Quoted, so YAML doesn't read the name as a boolean.
+assert_contains "${env_linux}" $'- name: "ON"\n              value: "1"'
+assert_contains "${env_linux}" $'- name: "LITERAL"\n              value: "a$$(HOME)b"'
+assert_contains "${env_linux}" $'- name: "OVERRIDDEN"\n              value: "pool"'
+assert_contains "${env_linux}" $'- name: "SHARED"\n              value: "default"'
 env_kata=$(awk '/^        - name: supervisor$/,/^        - name: deletion-cost$/' <<<"$(document "${env}" Deployment test-kata)")
 assert_contains "${env_kata}" $'- name: AGENT_ENV_OVERRIDDEN\n              value: "default"'
 assert_contains "${env_kata}" $'- name: AGENT_ENV_SHARED\n              value: "default"'

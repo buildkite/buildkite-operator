@@ -1147,7 +1147,7 @@ spec:
               value: ""
             # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
             # variable expansion.
-            - name: BUILDKITE_CANCEL_GRACE_PERIOD
+            - name: "BUILDKITE_CANCEL_GRACE_PERIOD"
               value: "60"
           ports:
             - name: health
@@ -1460,7 +1460,7 @@ spec:
               value: ""
             # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
             # variable expansion.
-            - name: BUILDKITE_CANCEL_GRACE_PERIOD
+            - name: "BUILDKITE_CANCEL_GRACE_PERIOD"
               value: "60"
           ports:
             - name: health
@@ -1682,7 +1682,7 @@ spec:
               value: ""
             # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
             # variable expansion.
-            - name: BUILDKITE_CANCEL_GRACE_PERIOD
+            - name: "BUILDKITE_CANCEL_GRACE_PERIOD"
               value: "60"
           ports:
             - name: health

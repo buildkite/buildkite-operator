@@ -399,7 +399,7 @@ spec:
             # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
             # variable expansion.
             {{- range $key := keys . | sortAlpha }}
-            - name: {{ $key }}
+            - name: {{ $key | quote }}
               value: {{ get $r.agentEnv $key | replace "$" "$$" | quote }}
             {{- end }}
             {{- end }}
