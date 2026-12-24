@@ -4,7 +4,7 @@
 {{- if not (semverCompare ">=1.34-0" .Capabilities.KubeVersion.Version) }}
 {{- fail (printf "gitAccelerator requires Kubernetes 1.34 or later for PreferSameNode traffic distribution, got %s" .Capabilities.KubeVersion.Version) }}
 {{- end }}
-{{- $managed := list "GIT_ACCELERATOR_LISTEN" "GIT_ACCELERATOR_TRUSTED_NETWORK" "GIT_ACCELERATOR_TLS_CERT_FILE" "GIT_ACCELERATOR_TLS_KEY_FILE" "GIT_ACCELERATOR_STORE_DIR" "GIT_ACCELERATOR_PUBLIC_ORIGINS" "GIT_ACCELERATOR_INTERNAL_ORIGINS" "GIT_ACCELERATOR_CLONEKIT_ENABLED" "GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL" "GIT_ACCELERATOR_CLONEKIT_S3_URL" "GIT_ACCELERATOR_CLONEKIT_SIGNING_KEY" "GIT_ACCELERATOR_CLONEKIT_CACHE_MAX_BYTES" "GIT_ACCELERATOR_MIRROR_SNAPSHOTS_ENABLED" "GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT" }}
+{{- $managed := list "GIT_ACCELERATOR_LISTEN" "GIT_ACCELERATOR_TRUSTED_NETWORK" "GIT_ACCELERATOR_METRICS_LISTEN" "GIT_ACCELERATOR_METRICS_ALLOW_REMOTE" "GIT_ACCELERATOR_TLS_CERT_FILE" "GIT_ACCELERATOR_TLS_KEY_FILE" "GIT_ACCELERATOR_STORE_DIR" "GIT_ACCELERATOR_PUBLIC_ORIGINS" "GIT_ACCELERATOR_INTERNAL_ORIGINS" "GIT_ACCELERATOR_CLONEKIT_ENABLED" "GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL" "GIT_ACCELERATOR_CLONEKIT_S3_URL" "GIT_ACCELERATOR_CLONEKIT_SIGNING_KEY" "GIT_ACCELERATOR_CLONEKIT_CACHE_MAX_BYTES" "GIT_ACCELERATOR_MIRROR_SNAPSHOTS_ENABLED" "GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT" }}
 {{- range $name := keys $accelerator.extraEnv | sortAlpha }}
 {{- if has $name $managed }}
 {{- fail (printf "gitAccelerator.extraEnv.%s is managed by the chart" $name) }}
@@ -75,9 +75,10 @@ spec:
       labels:
         {{- include "buildkite-operator.labels" . | nindent 8 }}
         app.kubernetes.io/component: git-accelerator
-      {{- with include "buildkite-operator.registryCredentialsChecksum" . }}
+      {{- $checksum := include "buildkite-operator.registryCredentialsChecksum" . | default "{}" | fromYaml }}
+      {{- with mergeOverwrite (deepCopy $accelerator.podAnnotations) $checksum }}
       annotations:
-        {{- . | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
       {{- with $serviceAccount }}
@@ -111,6 +112,14 @@ spec:
             # The NetworkPolicy below limits who can reach the listener.
             - name: GIT_ACCELERATOR_TRUSTED_NETWORK
               value: "true"
+            - name: GIT_ACCELERATOR_METRICS_LISTEN
+              {{- if $accelerator.metrics.remote }}
+              value: 0.0.0.0:9090
+            - name: GIT_ACCELERATOR_METRICS_ALLOW_REMOTE
+              value: "true"
+              {{- else }}
+              value: 127.0.0.1:9090
+              {{- end }}
             - name: GIT_ACCELERATOR_TLS_CERT_FILE
               value: /etc/git-accelerator/tls/tls.crt
             - name: GIT_ACCELERATOR_TLS_KEY_FILE
@@ -164,28 +173,32 @@ spec:
           ports:
             - name: https
               containerPort: 6128
+            {{- if $accelerator.metrics.remote }}
+            - name: metrics
+              containerPort: 9090
+            {{- end }}
           # The accelerator closes its listener on SIGTERM. Waiting first keeps it
           # accepting connections until the Service stops routing to this Pod.
           lifecycle:
             preStop:
               exec:
                 command: [sleep, "10"]
-          # /healthz reports whether the store is usable. It skips certificate
-          # verification because it only checks this container's listener.
+          # Probes stay local, including when remote metrics are enabled.
+          # /readyz reports whether the store is usable.
           startupProbe:
             exec:
-              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+              command: [wget, -Y, "off", -q, -T, "2", -O, /dev/null, http://127.0.0.1:9090/readyz]
             periodSeconds: 2
             timeoutSeconds: 3
             failureThreshold: 90
           readinessProbe:
             exec:
-              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+              command: [wget, -Y, "off", -q, -T, "2", -O, /dev/null, http://127.0.0.1:9090/readyz]
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
             exec:
-              command: [wget, -Y, "off", -q, -T, "2", --no-check-certificate, -O, /dev/null, https://127.0.0.1:6128/healthz]
+              command: [wget, -Y, "off", -q, -T, "2", -O, /dev/null, http://127.0.0.1:9090/livez]
             periodSeconds: 30
             timeoutSeconds: 3
             failureThreshold: 3
@@ -253,5 +266,12 @@ spec:
       ports:
         - port: https
           protocol: TCP
+    {{- if and $accelerator.metrics.remote $accelerator.networkPolicy.metricsFrom }}
+    - from:
+        {{- toYaml $accelerator.networkPolicy.metricsFrom | nindent 8 }}
+      ports:
+        - port: metrics
+          protocol: TCP
+    {{- end }}
 {{- end }}
 {{- end }}

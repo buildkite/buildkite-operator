@@ -903,6 +903,15 @@ gitAccelerator:
 See [Git Accelerator](docs/appendices.md#git-accelerator) for the settings,
 bucket permissions, signing key and certificate.
 
+### Git Accelerator metrics
+
+Set `gitAccelerator.metrics.remote: true` to expose the Prometheus endpoint
+at each accelerator Pod's IP on port 9090. Use
+`gitAccelerator.networkPolicy.metricsFrom` to admit your collectors, and
+`gitAccelerator.podAnnotations` for collector discovery. See
+[Git Accelerator metrics](docs/appendices.md#git-accelerator-metrics) for
+configuration and access restrictions.
+
 ## Security
 
 A summary of the chart's security boundaries:

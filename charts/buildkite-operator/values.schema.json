@@ -159,7 +159,7 @@
     },
     "gitAccelerator": {
       "type": "object",
-      "required": ["enabled", "hosts", "objectStorage", "serviceAccount", "storage", "extraEnv", "networkPolicy", "nodeSelector", "tolerations", "rollingUpdate", "image", "resources"],
+      "required": ["enabled", "hosts", "objectStorage", "serviceAccount", "metrics", "podAnnotations", "storage", "extraEnv", "networkPolicy", "nodeSelector", "tolerations", "rollingUpdate", "image", "resources"],
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
@@ -214,6 +214,8 @@
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
           }
         },
+        "metrics": { "$ref": "#/properties/ociAccelerator/properties/metrics" },
+        "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
         "storage": {
           "type": "object",
           "required": ["size"],
@@ -229,10 +231,11 @@
         },
         "networkPolicy": {
           "type": "object",
-          "required": ["enabled"],
+          "required": ["enabled", "metricsFrom"],
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" }
+            "enabled": { "type": "boolean" },
+            "metricsFrom": { "type": "array", "items": { "type": "object" } }
           }
         },
         "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },

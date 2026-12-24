@@ -682,7 +682,8 @@ See [Git checkout caching](../README.md#git-checkout-caching). With
 - A ClusterIP Service on port 443 with `trafficDistribution: PreferSameNode`,
   so each runner uses the accelerator on its own node, then one in its zone,
   then any ready one.
-- A NetworkPolicy that admits only runner Pods of pools using the accelerator.
+- A NetworkPolicy that admits only runner Pods of pools using the accelerator,
+  and any [metrics collectors](#git-accelerator-metrics) you allow.
 - The TLS and signing key Secrets, and the certificate ConfigMap, described
   below.
 
@@ -796,6 +797,43 @@ git-accelerator-signing-key`. The chart never creates, changes or deletes a
 Secret you name. Changing the key invalidates download URLs and snapshot
 records signed with the old one, so new mirrors fetch whole repositories from
 the Git host until the next snapshot. Seeds stay usable.
+
+#### Git Accelerator metrics
+
+| Setting | Description |
+| --- | --- |
+| `gitAccelerator.metrics.remote` | (default `false`) Listen on `0.0.0.0:9090` instead of loopback, allowing remote scrapes. |
+| `gitAccelerator.networkPolicy.metricsFrom` | (default `[]`) Kubernetes NetworkPolicyPeer sources allowed to reach TCP 9090 when remote metrics and the chart's NetworkPolicy are enabled. |
+| `gitAccelerator.podAnnotations` | (default `{}`) Annotations added to every accelerator Pod. The chart's registry-credentials checksum takes precedence if a key conflicts. |
+
+For example, admit Prometheus from a monitoring namespace:
+
+```yaml
+gitAccelerator:
+  enabled: true
+  metrics:
+    remote: true
+  networkPolicy:
+    metricsFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: prometheus
+```
+
+- `metricsFrom` works like
+  [OCI Accelerator's](#oci-accelerator-metrics): selectors in one item combine
+  with AND, an empty list adds no metrics ingress rule, and
+  `networkPolicy.enabled: false` leaves access to other policies.
+- The metrics listener also serves `/livez` and `/readyz`, all without
+  authentication. Health probes use them on loopback in either mode.
+- Scrape each accelerator Pod's IP. The chart doesn't expose metrics through
+  its Service or create monitoring custom resources.
+- Metric names start with `git_accelerator_`, and cover requests,
+  authorization checks, mirror jobs, object storage calls, seeds and
+  snapshots. Labels never name repositories, clients or credentials.
 
 #### Certificate
 
