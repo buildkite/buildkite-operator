@@ -864,8 +864,10 @@ gitAccelerator:
 - If any pool using it has no node selector, the accelerator runs on every
   node its tolerations allow, including nodes that never run builds. Each
   requests `storage.size` of disk, 250m CPU and 512Mi memory.
-- A node without `storage.size` of free disk leaves its Pod Pending, so
-  `kubectl rollout status` and `helm upgrade --wait` never finish.
+- The accelerator preempts lower-priority Pods on a full node, as described in
+  [Accelerator priority](#accelerator-priority). Other Pods can still leave
+  it Pending, so `kubectl rollout status` and `helm upgrade --wait` never
+  finish.
 - The disk it requests comes out of what runner Pods on that node can use.
   Size nodes for both, or lower `storage.size`.
 - The accelerator holds its TLS key, and with object storage the bucket's
@@ -902,6 +904,40 @@ gitAccelerator:
 
 See [Git Accelerator](docs/appendices.md#git-accelerator) for the settings,
 bucket permissions, signing key and certificate.
+
+### Git Accelerator metrics
+
+Set `gitAccelerator.metrics.remote: true` to expose the Prometheus endpoint
+at each accelerator Pod's IP on port 9090. Use
+`gitAccelerator.networkPolicy.metricsFrom` to admit your collectors, and
+`gitAccelerator.podAnnotations` for collector discovery. See
+[Git Accelerator metrics](docs/appendices.md#git-accelerator-metrics) for
+configuration and access restrictions.
+
+## Accelerator priority
+
+OCI and Git Accelerator Pods run in a PriorityClass the chart creates, named
+`<namespace>-<release>-accelerator`, with value 1000. When a node is too full
+for an accelerator, such as during an update, the scheduler preempts
+lower-priority Pods to place it. On dedicated runner nodes, those are runner
+Pods.
+
+> [!WARNING]
+> Preemption ignores the chart's scale-in protection, so a preempted runner
+> Pod's job is cancelled even when its agent is busy. On nodes shared with
+> other workloads, their Pods without a higher PriorityClass can be preempted
+> too.
+
+To use your own PriorityClass, or none:
+
+```yaml
+acceleratorPriorityClass:
+  create: false
+  name: ci-infrastructure  # Empty for none
+```
+
+See [Accelerator priority](docs/appendices.md#accelerator-priority) for how
+preemption picks Pods and interacts with other priority classes.
 
 ## Security
 

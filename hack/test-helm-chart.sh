@@ -942,7 +942,7 @@ fi
 git_policy=$(document "${git}" NetworkPolicy test-buildkite-operator-git-accelerator)
 assert_contains "${git_policy}" $'values:\n                  - "kata"\n                  - "linux"\n      ports:'
 git_ds=$(document "${git}" DaemonSet test-buildkite-operator-git-accelerator)
-assert_contains "${git_ds}" 'image: "buildkite/git-accelerator:v0.3.0@sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb"'
+assert_contains "${git_ds}" 'image: "buildkite/git-accelerator:v0.5.0@sha256:aa9ba4a5bcf77dffb9e9922440633de57cddc93e65b705db51d671b3bb6d88a3"'
 assert_contains "${git_ds}" $'GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL\n              value: "'"${git_url}"'"'
 assert_contains "${git_ds}" $'GIT_ACCELERATOR_PUBLIC_ORIGINS\n              value: "github.com"'
 assert_contains "${git_ds}" $'tolerations:\n        - effect: NoSchedule\n          key: experiments.buildkite.com/runtime\n          operator: Equal\n          value: kata\n      containers:'
@@ -954,6 +954,73 @@ if [[ "${git_ds}" == *"affinity:"* || "${git_ds}" == *"nodeSelector:"* ]]; then
 fi
 assert_contains "${git_ds}" $'limits:\n              memory: 4Gi\n            requests:\n              cpu: 250m\n              ephemeral-storage: 20Gi\n              memory: 512Mi'
 assert_contains "${git_ds}" "maxUnavailable: 10%"
+# Metrics stay on loopback by default, and probes always use the metrics
+# listener there, since the HTTPS one serves a certificate for the Service.
+assert_contains "${git_ds}" $'GIT_ACCELERATOR_METRICS_LISTEN\n              value: 127.0.0.1:9090'
+assert_contains "${git_ds}" $'readinessProbe:\n            exec:\n              command: [wget, -Y, "off", -q, -T, "2", -O, /dev/null, http://127.0.0.1:9090/readyz]'
+assert_contains "${git_ds}" $'livenessProbe:\n            exec:\n              command: [wget, -Y, "off", -q, -T, "2", -O, /dev/null, http://127.0.0.1:9090/livez]'
+if [[ "${git_ds}" == *"METRICS_ALLOW_REMOTE"* || "${git_ds}" == *"containerPort: 9090"* || "${git_policy}" == *"port: metrics"* ]]; then
+	echo "Git Accelerator exposed remote metrics by default" >&2
+	exit 1
+fi
+# Remote metrics admit only the configured collectors, on the metrics port,
+# and the registry-credentials checksum wins over a conflicting annotation.
+git_metrics_args=("${git_args[@]}" --set gitAccelerator.metrics.remote=true
+	--set-json 'gitAccelerator.networkPolicy.metricsFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}},"podSelector":{"matchLabels":{"app":"prometheus"}}}]'
+	--set-string gitAccelerator.podAnnotations.prometheus\\.io/scrape=true
+	--set-string gitAccelerator.podAnnotations.checksum/registry-credentials=not-the-checksum
+	--set-string registryCredentials.auths[0].registry=ghcr.io
+	--set-string registryCredentials.auths[0].username=user
+	--set-string registryCredentials.auths[0].password=token)
+git_metrics=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_metrics_args[@]}")
+git_metrics_ds=$(document "${git_metrics}" DaemonSet test-buildkite-operator-git-accelerator)
+assert_contains "${git_metrics_ds}" $'GIT_ACCELERATOR_METRICS_LISTEN\n              value: 0.0.0.0:9090\n            - name: GIT_ACCELERATOR_METRICS_ALLOW_REMOTE\n              value: "true"'
+assert_contains "${git_metrics_ds}" $'- name: metrics\n              containerPort: 9090'
+assert_contains "${git_metrics_ds}" 'prometheus.io/scrape: "true"'
+assert_contains "${git_metrics_ds}" 'checksum/registry-credentials:'
+assert_contains "${git_metrics_ds}" 'http://127.0.0.1:9090/readyz'
+if [[ "${git_metrics_ds}" == *"not-the-checksum"* ]]; then
+	echo "A Git Accelerator Pod annotation replaced the registry-credentials checksum" >&2
+	exit 1
+fi
+assert_contains "$(document "${git_metrics}" NetworkPolicy test-buildkite-operator-git-accelerator)" $'- from:\n        - namespaceSelector:\n            matchLabels:\n              kubernetes.io/metadata.name: monitoring\n          podSelector:\n            matchLabels:\n              app: prometheus\n      ports:\n        - port: metrics\n          protocol: TCP'
+if [[ "$(document "${git_metrics}" Service test-buildkite-operator-git-accelerator)" == *"metrics"* ]]; then
+	echo "Git Accelerator metrics were exposed through its Service" >&2
+	exit 1
+fi
+git_no_collectors=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_metrics_args[@]}" --set-json 'gitAccelerator.networkPolicy.metricsFrom=[]')
+if [[ "$(document "${git_no_collectors}" NetworkPolicy test-buildkite-operator-git-accelerator)" == *"port: metrics"* ]]; then
+	echo "Git Accelerator metrics ingress rendered without sources" >&2
+	exit 1
+fi
+
+# Both accelerators run above runner Pods in a per-release PriorityClass that
+# preempts. Runner Pods keep the cluster default, and releases without an
+# accelerator create no class.
+priority_name="buildkite-runners-test-buildkite-operator-accelerator"
+assert_contains "$(document "${git}" PriorityClass "${priority_name}")" $'value: 1000\npreemptionPolicy: PreemptLowerPriority\nglobalDefault: false'
+assert_contains "${git_ds}" $'automountServiceAccountToken: false\n      priorityClassName: '"${priority_name}"
+assert_contains "$(document "$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=sysbox)" StatefulSet test-buildkite-operator-oci-accelerator)" \
+	"priorityClassName: ${priority_name}"
+if [[ "${git_linux}" == *"priorityClassName"* || "$(document "${git}" Job test-buildkite-operator-git-accelerator-create)" == *"priorityClassName"* ]]; then
+	echo "Runner or hook Pods got the accelerator PriorityClass" >&2
+	exit 1
+fi
+[[ $(count_kind "$(render --set-string agentToken.value="${TOKEN}")" PriorityClass) -eq 0 ]] || { echo "A PriorityClass rendered without an accelerator" >&2; exit 1; }
+# A name renames the created class, or without create names an existing one.
+priority_renamed=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" --set-string acceleratorPriorityClass.name=ci-cache)
+[[ -n "$(document "${priority_renamed}" PriorityClass ci-cache)" ]] || { echo "The renamed accelerator PriorityClass did not render" >&2; exit 1; }
+assert_contains "$(document "${priority_renamed}" DaemonSet test-buildkite-operator-git-accelerator)" 'priorityClassName: ci-cache'
+priority_existing=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" \
+	--set acceleratorPriorityClass.create=false --set-string acceleratorPriorityClass.name=ci-cache)
+[[ $(count_kind "${priority_existing}" PriorityClass) -eq 0 ]] || { echo "The chart created an existing PriorityClass" >&2; exit 1; }
+assert_contains "$(document "${priority_existing}" DaemonSet test-buildkite-operator-git-accelerator)" 'priorityClassName: ci-cache'
+priority_none=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" --set acceleratorPriorityClass.create=false)
+if [[ "${priority_none}" == *"PriorityClass"* || "${priority_none}" == *"priorityClassName"* ]]; then
+	echo "The accelerator got a PriorityClass with create false and no name" >&2
+	exit 1
+fi
+assert_fails "'/acceleratorPriorityClass/name': 'CI' does not match pattern" "${git_args[@]}" --set-string acceleratorPriorityClass.name=CI
 # Without object storage, the accelerator has no signing key or bucket.
 if [[ "${git_ds}" == *"SIGNING"* || "${git_ds}" == *"S3_URL"* || "${git_ds}" == *"SNAPSHOTS"* || "${git_ds}" == *"AWS_"* ]]; then
 	echo "Git Accelerator rendered object storage settings without a bucket" >&2
@@ -964,7 +1031,7 @@ assert_contains "$(document "${git}" Service test-buildkite-operator-git-acceler
 git_create=$(document "${git}" Job test-buildkite-operator-git-accelerator-create)
 # The accelerator image generates the certificate for the Service's DNS name.
 assert_contains "${git_create}" 'command: [git-accelerator, init, --host, "test-buildkite-operator-git-accelerator.buildkite-runners.svc"]'
-assert_contains "${git_create}" 'image: "buildkite/git-accelerator:v0.3.0@sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb"'
+assert_contains "${git_create}" 'image: "buildkite/git-accelerator:v0.5.0@sha256:aa9ba4a5bcf77dffb9e9922440633de57cddc93e65b705db51d671b3bb6d88a3"'
 if [[ "${git_create}" == *"SIGNING_SECRET"* ]]; then
 	echo "The secrets hook generated a signing key without object storage" >&2
 	exit 1
@@ -1039,6 +1106,10 @@ done
 assert_fails "gitAccelerator requires Kubernetes 1.34 or later" "${git_args[@]}" --kube-version 1.33.5
 assert_fails "gitAccelerator.extraEnv.GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT is managed by the chart" \
 	"${git_args[@]}" --set-string gitAccelerator.extraEnv.GIT_ACCELERATOR_SERVER_SHUTDOWN_TIMEOUT=5m
+assert_fails "gitAccelerator.extraEnv.GIT_ACCELERATOR_METRICS_LISTEN is managed by the chart" \
+	"${git_args[@]}" --set-string gitAccelerator.extraEnv.GIT_ACCELERATOR_METRICS_LISTEN=
+assert_fails "'/gitAccelerator/metrics/remote': got string, want boolean" "${git_args[@]}" --set-string gitAccelerator.metrics.remote=yes
+assert_fails "'/gitAccelerator/networkPolicy/metricsFrom': got object, want array" "${git_args[@]}" --set-json 'gitAccelerator.networkPolicy.metricsFrom={}'
 assert_fails "does not match pattern" "${git_args[@]}" --set 'gitAccelerator.hosts={github.com:443}'
 assert_fails "'/gitAccelerator/objectStorage/url': '/b' does not match pattern" "${git_args[@]}" --set-string gitAccelerator.objectStorage.url=/b
 assert_fails "gitAccelerator.storage.size must be a positive Kubernetes storage quantity" "${git_args[@]}" --set-string gitAccelerator.storage.size=lots

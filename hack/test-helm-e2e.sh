@@ -786,6 +786,15 @@ for attempt in 1 2 3 4 5 6; do
 	sleep 5
 done
 [[ "${mirror}" == *"seed=hit"* ]] || { echo "Standard agent never checked out from a CloneKit seed: ${mirror}" >&2; exit 1; }
+# The probes' loopback listener also serves metrics, which count the seeded
+# checkout's manifest request.
+git_metrics=$("${KUBECTL[@]}" exec -n "${GIT_NAMESPACE}" daemonset/"${GIT_NAME}" -c git-accelerator -- \
+	wget -q -O - http://127.0.0.1:9090/metrics)
+if ! awk '/^git_accelerator_requests_total\{.*route="clonekit-manifest".*status_class="2xx"/ && $NF > 0 { found = 1 } END { exit !found }' <<<"${git_metrics}"; then
+	echo "Git Accelerator metrics did not count the CloneKit manifest request" >&2
+	echo "${git_metrics}" >&2
+	exit 1
+fi
 
 # The ephemeral dind agent runs in the Docker daemon, with the accelerator
 # settings the supervisor passes it, and its job checks out in a step image

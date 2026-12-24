@@ -3,7 +3,8 @@
 # every runner node, in DaemonSets that follow those pools' node groups. The
 # accelerators share cached content through S3 buckets with credentials from
 # IRSA-annotated ServiceAccounts, and the Git Accelerator generates its signing
-# key. Runners use the accelerators on their own node. Run `make helm-examples`
+# key and exposes remote metrics to a Prometheus in the monitoring namespace.
+# Runners use the accelerators on their own node. Run `make helm-examples`
 # after changing this file or the chart to update rendered.yaml and NOTES.txt.
 agentToken:
   existingSecret:
@@ -41,6 +42,19 @@ gitAccelerator:
     create: true
     annotations:
       eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/git-accelerator-cache
+  metrics:
+    remote: true
+  networkPolicy:
+    metricsFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: prometheus
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9090"
 
 runnerPools:
   linux:

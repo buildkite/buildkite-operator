@@ -258,6 +258,22 @@ deletionCost:
       cpu: 100m
       memory: 64Mi
 
+# A PriorityClass for OCI and Git Accelerator Pods. It ranks them above Pods
+# without a PriorityClass, such as runner Pods, so the scheduler preempts them
+# to place an accelerator on a full node, such as during an update. A
+# preempted runner Pod's job is cancelled, even when its agent is busy. On
+# nodes shared with other workloads, their Pods can be preempted too. See the
+# README's "Accelerator priority".
+acceleratorPriorityClass:
+
+  # Create <namespace>-<release>-accelerator with value 1000. Only created when
+  # an accelerator is.
+  create: true
+
+  # With create, overrides the created class's name. Without create, an
+  # existing PriorityClass to use, or empty for none.
+  name: ""
+
 # OCI Accelerator (https://github.com/buildkite/oci-accelerator) caches image
 # pulls on its nodes' disks for dind, kata and sysbox pools with
 # docker.ociAccelerator. Their Docker daemons send all HTTPS traffic through
@@ -460,6 +476,14 @@ gitAccelerator:
     name: ""
     annotations: {}
 
+  # Metrics stay on loopback for health probes unless remote is true, which
+  # exposes unauthenticated /metrics, /livez and /readyz on port 9090.
+  metrics:
+    remote: false
+
+  # Collector discovery or other annotations added to every accelerator Pod.
+  podAnnotations: {}
+
   # An emptyDir on each node holding mirrors and seeds, also requested as
   # ephemeral-storage. It empties whenever the accelerator Pod is replaced.
   # The accelerator doesn't remove mirrors, so a Pod that fills it is evicted
@@ -471,8 +495,8 @@ gitAccelerator:
 
   # Extra GIT_ACCELERATOR_* settings, such as
   # GIT_ACCELERATOR_AUTHORIZATION_TTL: "0s". You can't set ones the chart
-  # manages: the listener, TLS, store, hosts, CloneKit, object storage,
-  # snapshots, the seed cache cap and the shutdown timeout.
+  # manages: the listeners, metrics, TLS, store, hosts, CloneKit, object
+  # storage, snapshots, the seed cache cap and the shutdown timeout.
   #
   # The accelerator caches access checks for 30 seconds for requests with
   # credentials, and 15 minutes for anonymous ones. Revoked credentials, or a
@@ -480,9 +504,14 @@ gitAccelerator:
   extraEnv: {}
 
   # Allow only runner Pods of this release's pools with gitAccelerator to reach
-  # the accelerator. Requires a network plugin that enforces NetworkPolicy.
+  # the accelerator, and metricsFrom to scrape it. Requires a network plugin
+  # that enforces NetworkPolicy.
   networkPolicy:
     enabled: true
+
+    # NetworkPolicyPeer sources allowed to reach TCP 9090 when metrics.remote
+    # is true. Empty grants no metrics ingress. Ignored when enabled is false.
+    metricsFrom: []
 
   # Where accelerator Pods run. They also tolerate the taints of the runner
   # pools using the accelerator and, unless you set nodeSelector, run only on
@@ -499,8 +528,8 @@ gitAccelerator:
   # Digest pins the multi-platform index.
   image:
     repository: buildkite/git-accelerator
-    tag: v0.3.0
-    digest: sha256:75cfa5c8e2fd7aac6a7e5462ae86ef64c52adc8719dd40d93121b52ca254dedb
+    tag: v0.5.0
+    digest: sha256:aa9ba4a5bcf77dffb9e9922440633de57cddc93e65b705db51d671b3bb6d88a3
     pullPolicy: IfNotPresent
 
   # Per Pod. Snapshots of large repositories can briefly use several GiB.

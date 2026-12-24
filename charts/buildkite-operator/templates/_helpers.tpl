@@ -277,6 +277,19 @@ The accelerator Pods' ServiceAccount, or empty for the namespace's default.
 {{- printf "http://%s.%s.svc:5128" (include "buildkite-operator.ociAcceleratorName" .) .Release.Namespace }}
 {{- end }}
 
+{{/*
+The accelerators' PriorityClass name, or nothing for none. Cluster-scoped, so
+the created class's name includes the namespace to stay unique.
+*/}}
+{{- define "buildkite-operator.acceleratorPriorityClassName" -}}
+{{- $class := .Values.acceleratorPriorityClass }}
+{{- if and $class.create (not $class.name) }}
+{{- printf "%s-%s-accelerator" .Release.Namespace (include "buildkite-operator.fullname" .) }}
+{{- else }}
+{{- $class.name }}
+{{- end }}
+{{- end }}
+
 {{- define "buildkite-operator.gitAcceleratorName" -}}
 {{- printf "%s-git-accelerator" (include "buildkite-operator.fullname" . | trunc 36 | trimSuffix "-") }}
 {{- end }}

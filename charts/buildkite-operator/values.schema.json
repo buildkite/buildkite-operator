@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
-  "required": ["defaults", "runnerPools", "supervisor", "deletionCost", "ociAccelerator", "gitAccelerator", "agentToken", "metricsToken", "registryCredentials", "keda"],
+  "required": ["defaults", "runnerPools", "supervisor", "deletionCost", "acceleratorPriorityClass", "ociAccelerator", "gitAccelerator", "agentToken", "metricsToken", "registryCredentials", "keda"],
   "properties": {
     "defaults": {
       "allOf": [
@@ -44,6 +44,15 @@
         },
         "image": { "$ref": "#/$defs/pinnedSidecar/properties/image" },
         "resources": { "type": "object" }
+      }
+    },
+    "acceleratorPriorityClass": {
+      "type": "object",
+      "required": ["create", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$" }
       }
     },
     "ociAccelerator": {
@@ -159,7 +168,7 @@
     },
     "gitAccelerator": {
       "type": "object",
-      "required": ["enabled", "hosts", "objectStorage", "serviceAccount", "storage", "extraEnv", "networkPolicy", "nodeSelector", "tolerations", "rollingUpdate", "image", "resources"],
+      "required": ["enabled", "hosts", "objectStorage", "serviceAccount", "metrics", "podAnnotations", "storage", "extraEnv", "networkPolicy", "nodeSelector", "tolerations", "rollingUpdate", "image", "resources"],
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
@@ -214,6 +223,8 @@
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
           }
         },
+        "metrics": { "$ref": "#/properties/ociAccelerator/properties/metrics" },
+        "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
         "storage": {
           "type": "object",
           "required": ["size"],
@@ -229,10 +240,11 @@
         },
         "networkPolicy": {
           "type": "object",
-          "required": ["enabled"],
+          "required": ["enabled", "metricsFrom"],
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" }
+            "enabled": { "type": "boolean" },
+            "metricsFrom": { "type": "array", "items": { "type": "object" } }
           }
         },
         "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },

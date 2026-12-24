@@ -113,6 +113,8 @@ Shared by all pools in a release:
   ConfigMap.
 - The cluster-scoped deletion-cost `ValidatingAdmissionPolicy` and binding.
   See [Deletion-cost admission policy](#deletion-cost-admission-policy).
+- The cluster-scoped accelerator `PriorityClass`, when an accelerator runs.
+  See [Accelerator priority](#accelerator-priority).
 - ConfigMaps for the ephemeral agent and step image scripts, when a pool uses
   them.
 - The registry credentials Secret, when you set `registryCredentials.auths`.
@@ -336,6 +338,39 @@ This is best-effort:
   before eviction, is still cut off after `--max-graceful-termination-sec`.
 - Node drains outside Cluster Autoscaler, such as `kubectl drain` or spot
   interruptions, ignore the annotation.
+
+### Accelerator priority
+
+See [Accelerator priority](../README.md#accelerator-priority).
+
+| Setting | Description |
+| --- | --- |
+| `acceleratorPriorityClass.create` | (default `true`) Create a PriorityClass for accelerator Pods when an accelerator runs. |
+| `acceleratorPriorityClass.name` | (default none) With `create`, the created class's name, defaulting to `<namespace>-<release>-accelerator`. Without `create`, an existing PriorityClass, or empty for none. |
+
+The created class has value 1000 and `preemptionPolicy: PreemptLowerPriority`:
+
+- It outranks Pods without a PriorityClass, which have priority 0. If your
+  cluster sets a `globalDefault` class at 1000 or above, runner Pods get it
+  and accelerators preempt nothing, so name a higher class instead.
+- The value is fixed, because Kubernetes rejects changes to a PriorityClass's
+  value.
+- Hook Jobs and runner Pods keep the cluster's default priority.
+
+When an accelerator doesn't fit on its node, the scheduler evicts the fewest,
+lowest-priority Pods that make room:
+
+- It can evict any Pod on the node with a lower priority, not only runner
+  Pods. Give other workloads on shared nodes a PriorityClass of 1000 or
+  above, or keep accelerators off those nodes with their `nodeSelector`.
+- It doesn't know which agents are busy, and ignores deletion cost and
+  `safe-to-evict`. Preempted runner Pods get their
+  `terminationGracePeriodSeconds`, and then their jobs are cancelled.
+- Updates replace `rollingUpdate.maxUnavailable` accelerator Pods at a time,
+  which limits how many nodes preempt at once.
+- When a node runs low on memory or disk, the kubelet evicts Pods using more
+  than they request first, and lower-priority ones among those, so runner
+  Pods go before accelerators.
 
 ### Deletion-cost admission policy
 
@@ -682,7 +717,8 @@ See [Git checkout caching](../README.md#git-checkout-caching). With
 - A ClusterIP Service on port 443 with `trafficDistribution: PreferSameNode`,
   so each runner uses the accelerator on its own node, then one in its zone,
   then any ready one.
-- A NetworkPolicy that admits only runner Pods of pools using the accelerator.
+- A NetworkPolicy that admits only runner Pods of pools using the accelerator,
+  and any [metrics collectors](#git-accelerator-metrics) you allow.
 - The TLS and signing key Secrets, and the certificate ConfigMap, described
   below.
 
@@ -796,6 +832,43 @@ git-accelerator-signing-key`. The chart never creates, changes or deletes a
 Secret you name. Changing the key invalidates download URLs and snapshot
 records signed with the old one, so new mirrors fetch whole repositories from
 the Git host until the next snapshot. Seeds stay usable.
+
+#### Git Accelerator metrics
+
+| Setting | Description |
+| --- | --- |
+| `gitAccelerator.metrics.remote` | (default `false`) Listen on `0.0.0.0:9090` instead of loopback, allowing remote scrapes. |
+| `gitAccelerator.networkPolicy.metricsFrom` | (default `[]`) Kubernetes NetworkPolicyPeer sources allowed to reach TCP 9090 when remote metrics and the chart's NetworkPolicy are enabled. |
+| `gitAccelerator.podAnnotations` | (default `{}`) Annotations added to every accelerator Pod. The chart's registry-credentials checksum takes precedence if a key conflicts. |
+
+For example, admit Prometheus from a monitoring namespace:
+
+```yaml
+gitAccelerator:
+  enabled: true
+  metrics:
+    remote: true
+  networkPolicy:
+    metricsFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: prometheus
+```
+
+- `metricsFrom` works like
+  [OCI Accelerator's](#oci-accelerator-metrics): selectors in one item combine
+  with AND, an empty list adds no metrics ingress rule, and
+  `networkPolicy.enabled: false` leaves access to other policies.
+- The metrics listener also serves `/livez` and `/readyz`, all without
+  authentication. Health probes use them on loopback in either mode.
+- Scrape each accelerator Pod's IP. The chart doesn't expose metrics through
+  its Service or create monitoring custom resources.
+- Metric names start with `git_accelerator_`, and cover requests,
+  authorization checks, mirror jobs, object storage calls, seeds and
+  snapshots. Labels never name repositories, clients or credentials.
 
 #### Certificate
 
