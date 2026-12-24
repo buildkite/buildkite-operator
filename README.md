@@ -480,8 +480,8 @@ secrets out of the ConfigMap.
 ## Agent environment
 
 To configure a runner pool's agents with environment variables, set
-`agentEnv`. For example, to make one pool's agents check out only GitHub
-repositories over HTTPS:
+`agentEnv`. For example, to give one pool's cancelled jobs a minute to clean
+up and run them in a local time zone:
 
 ```yaml
 runnerPools:
@@ -490,7 +490,8 @@ runnerPools:
     runtime: dind
     maxReplicas: 4
     agentEnv:
-      BUILDKITE_ALLOWED_REPOSITORIES: '^https://github\.com/'
+      BUILDKITE_CANCEL_GRACE_PERIOD: "60"
+      TZ: Australia/Melbourne
 ```
 
 - Every runtime passes these variables to each agent, persistent or

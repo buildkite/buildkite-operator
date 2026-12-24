@@ -1147,8 +1147,8 @@ spec:
               value: ""
             # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
             # variable expansion.
-            - name: BUILDKITE_ALLOWED_REPOSITORIES
-              value: "^https://github\\.com/example-org/"
+            - name: BUILDKITE_CANCEL_GRACE_PERIOD
+              value: "60"
           ports:
             - name: health
               containerPort: 8080
@@ -1460,8 +1460,8 @@ spec:
               value: ""
             # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
             # variable expansion.
-            - name: BUILDKITE_ALLOWED_REPOSITORIES
-              value: "^https://github\\.com/example-org/"
+            - name: BUILDKITE_CANCEL_GRACE_PERIOD
+              value: "60"
           ports:
             - name: health
               containerPort: 8080
@@ -1682,8 +1682,8 @@ spec:
               value: ""
             # The pool's agentEnv. $$ keeps a literal $ from Kubernetes
             # variable expansion.
-            - name: BUILDKITE_ALLOWED_REPOSITORIES
-              value: "^https://github\\.com/example-org/"
+            - name: BUILDKITE_CANCEL_GRACE_PERIOD
+              value: "60"
           ports:
             - name: health
               containerPort: 8080
@@ -1930,8 +1930,8 @@ spec:
               value: ""
             # The pool's agentEnv, which each agent receives without the prefix.
             # $$ keeps a literal $ from Kubernetes variable expansion.
-            - name: AGENT_ENV_BUILDKITE_ALLOWED_REPOSITORIES
-              value: "^https://github\\.com/example-org/"
+            - name: AGENT_ENV_BUILDKITE_CANCEL_GRACE_PERIOD
+              value: "60"
           ports:
             - name: health
               containerPort: 8080
