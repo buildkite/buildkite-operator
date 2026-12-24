@@ -379,6 +379,39 @@ if [[ "$cleared$direct" == *'agent-hooks'* || "$cleared$direct" == *'BUILDKITE_H
 fi
 assert_fails 'hooksConfigMap' --set defaults.hooksConfigMap=42
 
+# agentEnv reaches agents in the agent container and, for supervised agents,
+# through the supervisor's AGENT_ENV_ variables, merged key by key with
+# defaults. A $ stays literal through Kubernetes variable expansion.
+env_args=(--set-string agentToken.value="${TOKEN}"
+	--set-string runnerPools.linux.queue=linux --set runnerPools.linux.maxReplicas=4
+	--set-string defaults.agentEnv.SHARED=default --set-string defaults.agentEnv.OVERRIDDEN=default
+	--set-json 'runnerPools.linux.agentEnv={"OVERRIDDEN":"pool","LITERAL":"a$(HOME)b"}'
+	--set-string runnerPools.kata.queue=kata --set-string runnerPools.kata.runtime=kata
+	--set runnerPools.kata.ephemeralAgent=true --set runnerPools.kata.maxReplicas=1)
+env=$(render "${env_args[@]}")
+env_linux=$(awk '/^        - name: agent$/,/^        - name: deletion-cost$/' <<<"$(document "${env}" Deployment test-linux)")
+assert_contains "${env_linux}" $'- name: LITERAL\n              value: "a$$(HOME)b"'
+assert_contains "${env_linux}" $'- name: OVERRIDDEN\n              value: "pool"'
+assert_contains "${env_linux}" $'- name: SHARED\n              value: "default"'
+env_kata=$(awk '/^        - name: supervisor$/,/^        - name: deletion-cost$/' <<<"$(document "${env}" Deployment test-kata)")
+assert_contains "${env_kata}" $'- name: AGENT_ENV_OVERRIDDEN\n              value: "default"'
+assert_contains "${env_kata}" $'- name: AGENT_ENV_SHARED\n              value: "default"'
+if [[ "${env_kata}" == *LITERAL* ]]; then
+	echo "One runner pool's agentEnv reached another pool" >&2
+	exit 1
+fi
+assert_fails 'runnerPools.linux.agentEnv.BUILDKITE_AGENT_TAGS is managed by the chart' "${env_args[@]}" \
+	--set-string runnerPools.linux.agentEnv.BUILDKITE_AGENT_TAGS=queue=other
+assert_fails 'runnerPools.kata.agentEnv.DOCKER_HOST is managed by the chart' "${env_args[@]}" \
+	--set-string defaults.agentEnv.DOCKER_HOST=tcp://elsewhere
+# Git Accelerator's agent settings are managed only on pools that use it.
+assert_fails 'runnerPools.linux.agentEnv.BUILDKITE_AGENT_EXPERIMENT is managed by the chart' "${env_args[@]}" \
+	--set gitAccelerator.enabled=true --set-string runnerPools.linux.agentEnv.BUILDKITE_AGENT_EXPERIMENT=x
+render "${env_args[@]}" --set gitAccelerator.enabled=true --set runnerPools.linux.gitAccelerator=false \
+	--set-string runnerPools.linux.agentEnv.BUILDKITE_AGENT_EXPERIMENT=x >/dev/null
+assert_fails "'/defaults/agentEnv/COUNT': got number, want string" --set defaults.agentEnv.COUNT=1
+assert_fails "'1BAD' does not match pattern" --set-string defaults.agentEnv.1BAD=x
+
 # Standard ephemeral agents restart in a loop inside the agent container, which
 # keeps the agent's own resources.
 ephemeral_standard=$(render --set-string agentToken.value="${TOKEN}" --set runnerPools.linux.ephemeralAgent=true \

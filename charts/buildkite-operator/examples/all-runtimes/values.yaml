@@ -2,7 +2,8 @@
 # and ephemeral agents, scale to zero, tokens from existing Secrets, image pull
 # caching through two independent OCI Accelerator replicas, which one pool
 # opts out of, and step images, which another opts out of, and a composed
-# agent runtime. All pools share agent hooks from an existing ConfigMap.
+# agent runtime. All pools share agent hooks from an existing ConfigMap and
+# agent environment variables that limit which repositories they check out.
 # Two Docker pools share a queue with proportional scaling. Every pool but the
 # kata pool checks out through Git Accelerator, without object storage, so
 # persistent and ephemeral agents in each other runtime use it.
@@ -25,6 +26,8 @@ gitAccelerator:
 
 defaults:
   hooksConfigMap: agent-hooks
+  agentEnv:
+    BUILDKITE_ALLOWED_REPOSITORIES: '^https://github\.com/example-org/'
 
 runnerPools:
   linux:

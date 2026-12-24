@@ -75,6 +75,16 @@ values would silently render no runner pools and delete every runner.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* Variables the chart sets for agents, which agentEnv must not replace. */}}
+{{- $managedEnv := list "BUILDKITE_AGENT_CONFIG" "BUILDKITE_AGENT_TOKEN" "BUILDKITE_AGENT_NAME" "BUILDKITE_AGENT_TAGS" "BUILDKITE_AGENT_HEALTH_CHECK_ADDR" "BUILDKITE_BUILD_PATH" "BUILDKITE_PLUGINS_PATH" "BUILDKITE_HOOKS_PATH" "BUILDKITE_SOCKETS_PATH" "BUILDKITE_BOOTSTRAP_SCRIPT_PATH" "BUILDKITE_JOB_CONTEXT_DIR" "DEFAULT_STEP_IMAGE" "DOCKER_HOST" "DOCKER_CONFIG" "RUNNER_CPU_LIMIT_MILLICORES" }}
+{{- if include "buildkite-operator.usesGitAccelerator" (dict "root" $root "settings" $settings) }}
+{{- $managedEnv = concat $managedEnv (keys (include "buildkite-operator.gitAcceleratorAgentEnv" $root | fromJson)) }}
+{{- end }}
+{{- range $key := keys ($settings.agentEnv | default dict) | sortAlpha }}
+{{- if has $key $managedEnv }}
+{{- fail (printf "runnerPools.%s.agentEnv.%s is managed by the chart" $name $key) }}
+{{- end }}
+{{- end }}
 {{- $entries = append $entries (dict "name" $name "resourceName" $resourceName "settings" $settings) }}
 {{- end }}
 {{- toJson $entries }}
