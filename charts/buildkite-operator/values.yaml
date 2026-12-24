@@ -258,11 +258,12 @@ deletionCost:
       cpu: 100m
       memory: 64Mi
 
-# A PriorityClass for OCI and Git Accelerator Pods. It ranks them above runner
-# Pods without a PriorityClass, so the scheduler preempts runner Pods to place
-# an accelerator on a full node, such as during an update. A preempted runner
-# Pod's job is cancelled, even when its agent is busy. See the README's
-# "Accelerator priority".
+# A PriorityClass for OCI and Git Accelerator Pods. It ranks them above Pods
+# without a PriorityClass, such as runner Pods, so the scheduler preempts them
+# to place an accelerator on a full node, such as during an update. A
+# preempted runner Pod's job is cancelled, even when its agent is busy. On
+# nodes shared with other workloads, their Pods can be preempted too. See the
+# README's "Accelerator priority".
 acceleratorPriorityClass:
 
   # Create <namespace>-<release>-accelerator with value 1000. Only created when

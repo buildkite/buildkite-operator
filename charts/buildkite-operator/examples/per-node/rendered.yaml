@@ -13,7 +13,7 @@ metadata:
 value: 1000
 preemptionPolicy: PreemptLowerPriority
 globalDefault: false
-description: Places OCI and Git Accelerator Pods ahead of runner Pods, preempting them when a node is full.
+description: Places OCI and Git Accelerator Pods ahead of lower-priority Pods, such as runner Pods, preempting them when a node is full.
 
 ---
 # Source: buildkite-operator-chart/templates/git-accelerator.yaml

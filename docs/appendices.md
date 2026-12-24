@@ -360,6 +360,9 @@ The created class has value 1000 and `preemptionPolicy: PreemptLowerPriority`:
 When an accelerator doesn't fit on its node, the scheduler evicts the fewest,
 lowest-priority Pods that make room:
 
+- It can evict any Pod on the node with a lower priority, not only runner
+  Pods. Give other workloads on shared nodes a PriorityClass of 1000 or
+  above, or keep accelerators off those nodes with their `nodeSelector`.
 - It doesn't know which agents are busy, and ignores deletion cost and
   `safe-to-evict`. Preempted runner Pods get their
   `terminationGracePeriodSeconds`, and then their jobs are cancelled.

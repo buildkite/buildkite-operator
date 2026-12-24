@@ -864,7 +864,7 @@ gitAccelerator:
 - If any pool using it has no node selector, the accelerator runs on every
   node its tolerations allow, including nodes that never run builds. Each
   requests `storage.size` of disk, 250m CPU and 512Mi memory.
-- The accelerator preempts runner Pods on a full node, as described in
+- The accelerator preempts lower-priority Pods on a full node, as described in
   [Accelerator priority](#accelerator-priority). Other Pods can still leave
   it Pending, so `kubectl rollout status` and `helm upgrade --wait` never
   finish.
@@ -918,12 +918,15 @@ configuration and access restrictions.
 
 OCI and Git Accelerator Pods run in a PriorityClass the chart creates, named
 `<namespace>-<release>-accelerator`, with value 1000. When a node is too full
-for an accelerator, such as during an update, the scheduler preempts runner
-Pods to place it.
+for an accelerator, such as during an update, the scheduler preempts
+lower-priority Pods to place it. On dedicated runner nodes, those are runner
+Pods.
 
 > [!WARNING]
 > Preemption ignores the chart's scale-in protection, so a preempted runner
-> Pod's job is cancelled even when its agent is busy.
+> Pod's job is cancelled even when its agent is busy. On nodes shared with
+> other workloads, their Pods without a higher PriorityClass can be preempted
+> too.
 
 To use your own PriorityClass, or none:
 
@@ -934,7 +937,7 @@ acceleratorPriorityClass:
 ```
 
 See [Accelerator priority](docs/appendices.md#accelerator-priority) for how
-preemption picks runner Pods and interacts with other priority classes.
+preemption picks Pods and interacts with other priority classes.
 
 ## Security
 
