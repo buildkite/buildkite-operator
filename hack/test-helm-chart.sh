@@ -993,6 +993,34 @@ if [[ "$(document "${git_no_collectors}" NetworkPolicy test-buildkite-operator-g
 	echo "Git Accelerator metrics ingress rendered without sources" >&2
 	exit 1
 fi
+
+# Both accelerators run above runner Pods in a per-release PriorityClass that
+# preempts. Runner Pods keep the cluster default, and releases without an
+# accelerator create no class.
+priority_name="buildkite-runners-test-buildkite-operator-accelerator"
+assert_contains "$(document "${git}" PriorityClass "${priority_name}")" $'value: 1000\npreemptionPolicy: PreemptLowerPriority\nglobalDefault: false'
+assert_contains "${git_ds}" $'automountServiceAccountToken: false\n      priorityClassName: '"${priority_name}"
+assert_contains "$(document "$(render "${accel_args[@]}" --set-string runnerPools.linux.runtime=sysbox)" StatefulSet test-buildkite-operator-oci-accelerator)" \
+	"priorityClassName: ${priority_name}"
+if [[ "${git_linux}" == *"priorityClassName"* || "$(document "${git}" Job test-buildkite-operator-git-accelerator-create)" == *"priorityClassName"* ]]; then
+	echo "Runner or hook Pods got the accelerator PriorityClass" >&2
+	exit 1
+fi
+[[ $(count_kind "$(render --set-string agentToken.value="${TOKEN}")" PriorityClass) -eq 0 ]] || { echo "A PriorityClass rendered without an accelerator" >&2; exit 1; }
+# A name renames the created class, or without create names an existing one.
+priority_renamed=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" --set-string acceleratorPriorityClass.name=ci-cache)
+[[ -n "$(document "${priority_renamed}" PriorityClass ci-cache)" ]] || { echo "The renamed accelerator PriorityClass did not render" >&2; exit 1; }
+assert_contains "$(document "${priority_renamed}" DaemonSet test-buildkite-operator-git-accelerator)" 'priorityClassName: ci-cache'
+priority_existing=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" \
+	--set acceleratorPriorityClass.create=false --set-string acceleratorPriorityClass.name=ci-cache)
+[[ $(count_kind "${priority_existing}" PriorityClass) -eq 0 ]] || { echo "The chart created an existing PriorityClass" >&2; exit 1; }
+assert_contains "$(document "${priority_existing}" DaemonSet test-buildkite-operator-git-accelerator)" 'priorityClassName: ci-cache'
+priority_none=$("${HELM}" template test "${CHART_DIR}" "${KEDA_API_VERSIONS[@]}" "${git_args[@]}" --set acceleratorPriorityClass.create=false)
+if [[ "${priority_none}" == *"PriorityClass"* || "${priority_none}" == *"priorityClassName"* ]]; then
+	echo "The accelerator got a PriorityClass with create false and no name" >&2
+	exit 1
+fi
+assert_fails "'/acceleratorPriorityClass/name': 'CI' does not match pattern" "${git_args[@]}" --set-string acceleratorPriorityClass.name=CI
 # Without object storage, the accelerator has no signing key or bucket.
 if [[ "${git_ds}" == *"SIGNING"* || "${git_ds}" == *"S3_URL"* || "${git_ds}" == *"SNAPSHOTS"* || "${git_ds}" == *"AWS_"* ]]; then
 	echo "Git Accelerator rendered object storage settings without a bucket" >&2

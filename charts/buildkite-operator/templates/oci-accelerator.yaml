@@ -142,6 +142,9 @@ spec:
       {{- end }}
       {{- /* IRSA and EKS Pod Identity project their own tokens for objectStorage. */}}
       automountServiceAccountToken: false
+      {{- with include "buildkite-operator.acceleratorPriorityClassName" . }}
+      priorityClassName: {{ . }}
+      {{- end }}
       {{- if not $perNode }}
       topologySpreadConstraints:
         - maxSkew: 1

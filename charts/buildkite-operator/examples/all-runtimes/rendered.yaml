@@ -1,4 +1,21 @@
 ---
+# Source: buildkite-operator-chart/templates/accelerator-priority-class.yaml
+# Kubernetes rejects changes to a PriorityClass's value, so the value is fixed.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: buildkite-buildkite-buildkite-operator-accelerator
+  labels:
+    app.kubernetes.io/name: buildkite-operator
+    app.kubernetes.io/instance: buildkite
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: buildkite-operator-chart-0.35.0
+value: 1000
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: Places OCI and Git Accelerator Pods ahead of runner Pods, preempting them when a node is full.
+
+---
 # Source: buildkite-operator-chart/templates/git-accelerator.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -849,6 +866,7 @@ spec:
         app.kubernetes.io/component: git-accelerator
     spec:
       automountServiceAccountToken: false
+      priorityClassName: buildkite-buildkite-buildkite-operator-accelerator
       # Covers the 10 second preStop delay and the 30 second shutdown timeout
       # set below.
       terminationGracePeriodSeconds: 55
@@ -2082,6 +2100,7 @@ spec:
         app.kubernetes.io/component: oci-accelerator
     spec:
       automountServiceAccountToken: false
+      priorityClassName: buildkite-buildkite-buildkite-operator-accelerator
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname

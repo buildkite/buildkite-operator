@@ -113,6 +113,8 @@ Shared by all pools in a release:
   ConfigMap.
 - The cluster-scoped deletion-cost `ValidatingAdmissionPolicy` and binding.
   See [Deletion-cost admission policy](#deletion-cost-admission-policy).
+- The cluster-scoped accelerator `PriorityClass`, when an accelerator runs.
+  See [Accelerator priority](#accelerator-priority).
 - ConfigMaps for the ephemeral agent and step image scripts, when a pool uses
   them.
 - The registry credentials Secret, when you set `registryCredentials.auths`.
@@ -336,6 +338,36 @@ This is best-effort:
   before eviction, is still cut off after `--max-graceful-termination-sec`.
 - Node drains outside Cluster Autoscaler, such as `kubectl drain` or spot
   interruptions, ignore the annotation.
+
+### Accelerator priority
+
+See [Accelerator priority](../README.md#accelerator-priority).
+
+| Setting | Description |
+| --- | --- |
+| `acceleratorPriorityClass.create` | (default `true`) Create a PriorityClass for accelerator Pods when an accelerator runs. |
+| `acceleratorPriorityClass.name` | (default none) With `create`, the created class's name, defaulting to `<namespace>-<release>-accelerator`. Without `create`, an existing PriorityClass, or empty for none. |
+
+The created class has value 1000 and `preemptionPolicy: PreemptLowerPriority`:
+
+- It outranks Pods without a PriorityClass, which have priority 0. If your
+  cluster sets a `globalDefault` class at 1000 or above, runner Pods get it
+  and accelerators preempt nothing, so name a higher class instead.
+- The value is fixed, because Kubernetes rejects changes to a PriorityClass's
+  value.
+- Hook Jobs and runner Pods keep the cluster's default priority.
+
+When an accelerator doesn't fit on its node, the scheduler evicts the fewest,
+lowest-priority Pods that make room:
+
+- It doesn't know which agents are busy, and ignores deletion cost and
+  `safe-to-evict`. Preempted runner Pods get their
+  `terminationGracePeriodSeconds`, and then their jobs are cancelled.
+- Updates replace `rollingUpdate.maxUnavailable` accelerator Pods at a time,
+  which limits how many nodes preempt at once.
+- When a node runs low on memory or disk, the kubelet evicts Pods using more
+  than they request first, and lower-priority ones among those, so runner
+  Pods go before accelerators.
 
 ### Deletion-cost admission policy
 

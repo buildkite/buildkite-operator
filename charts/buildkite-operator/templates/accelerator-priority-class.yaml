@@ -1,0 +1,13 @@
+{{- if and .Values.acceleratorPriorityClass.create (or (include "buildkite-operator.ociAcceleratorUsed" .) (include "buildkite-operator.gitAcceleratorRuntimes" . | fromJsonArray)) }}
+# Kubernetes rejects changes to a PriorityClass's value, so the value is fixed.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ include "buildkite-operator.acceleratorPriorityClassName" . }}
+  labels:
+    {{- include "buildkite-operator.labels" . | nindent 4 }}
+value: 1000
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: Places OCI and Git Accelerator Pods ahead of runner Pods, preempting them when a node is full.
+{{- end }}
